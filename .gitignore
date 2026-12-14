@@ -1,0 +1,34 @@
+# Python environments & bytecode
+venv/
+.venv/
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+
+# PyInstaller / Windows packaging outputs
+build/
+dist/
+dist_stage/
+dist_installer/
+*.spec
+
+# Local databases, audio caches, logs & secrets
+*.db
+*.sqlite
+*.sqlite3
+*.mp3
+*.wav
+*.log
+.env
+.env.*
+
+# Android / Gradle builds
+android_app/.gradle/
+android_app/build/
+
+# OS & IDE artifacts
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

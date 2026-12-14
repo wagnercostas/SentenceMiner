@@ -1,0 +1,48 @@
+{
+  "manifest_version": 3,
+  "name": "Sentence Miner Clipper",
+  "version": "1.1.0",
+  "description": "Capture palavras, phrasal verbs e frases de qualquer site diretamente para o Sentence Miner e Anki (Shangrila / Monolíngue i+1).",
+  "icons": {
+    "16": "icons/icon16.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "permissions": [
+    "contextMenus",
+    "activeTab",
+    "storage"
+  ],
+  "host_permissions": [
+    "http://127.0.0.1:8000/*",
+    "http://localhost:8000/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": ["<all_urls>"],
+      "js": ["content.js"],
+      "css": ["content.css"],
+      "run_at": "document_idle"
+    }
+  ],
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "Sentence Miner Clipper",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "48": "icons/icon48.png",
+      "128": "icons/icon128.png"
+    }
+  },
+  "commands": {
+    "open-miner-card": {
+      "suggested_key": {
+        "default": "Alt+Shift+M"
+      },
+      "description": "Abrir card de mineração com o texto selecionado"
+    }
+  }
+}

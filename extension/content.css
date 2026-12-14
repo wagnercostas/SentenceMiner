@@ -1,0 +1,32 @@
+/* Minimal host container styles; clipper UI is fully isolated inside Shadow DOM */
+#sm-clipper-shadow-host {
+  all: initial;
+  position: fixed;
+  top: 0;
+  left: 0;
+  width: 0;
+  height: 0;
+  z-index: 2147483647;
+  pointer-events: none;
+}
+
+/* Unified Sentence Miner terracotta text selection color */
+::selection {
+  background-color: rgba(223, 115, 55, 0.32) !important;
+  color: inherit !important;
+}
+
+/* Unified known vocabulary visual highlight (exact match, matching desktop reader) */
+.sm-known-word,
+.sm-ext-known-word {
+  background-color: rgba(34, 197, 94, 0.14) !important;
+  border-bottom: 1.5px solid rgba(34, 197, 94, 0.65) !important;
+  border-radius: 3px !important;
+  padding: 0 2px !important;
+  transition: background-color 0.15s ease !important;
+}
+
+.sm-known-word:hover,
+.sm-ext-known-word:hover {
+  background-color: rgba(34, 197, 94, 0.25) !important;
+}

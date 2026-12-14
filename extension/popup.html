@@ -1,0 +1,285 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>sentence miner</title>
+  <style>
+    * {
+      box-sizing: border-box;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+    }
+
+    body {
+      margin: 0;
+      width: 316px;
+      background: #f8fafc;
+      color: #0f172a;
+      padding: 14px;
+    }
+
+    .header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 12px;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+    }
+
+    .brand-icon {
+      width: 32px;
+      height: 32px;
+      display: grid;
+      place-items: center;
+      flex-shrink: 0;
+    }
+
+    .brand-icon svg {
+      width: 32px;
+      height: 32px;
+      display: block;
+    }
+
+    .brand h1 {
+      margin: 0;
+      font-size: 15px;
+      font-weight: 800;
+      letter-spacing: -0.02em;
+      color: #1a202c;
+    }
+
+    .brand p {
+      margin: 1px 0 0;
+      font-size: 10.5px;
+      color: #64748b;
+    }
+
+    .status-card {
+      background: #ffffff;
+      border: 1px solid #e2e8f0;
+      border-radius: 10px;
+      padding: 10px 12px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 12px;
+    }
+
+    .status-left {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 12.5px;
+      font-weight: 600;
+    }
+
+    .dot {
+      width: 10px;
+      height: 10px;
+      border-radius: 999px;
+      background: #94a3b8;
+      flex-shrink: 0;
+    }
+
+    .dot.online {
+      background: #10b981;
+      box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.2);
+    }
+
+    .dot.offline {
+      background: #ef4444;
+      box-shadow: 0 0 0 3px rgba(239, 68, 68, 0.2);
+    }
+
+    .btn-refresh {
+      background: #f1f5f9;
+      color: #334155;
+      border: 1px solid #cbd5e1;
+      border-radius: 7px;
+      padding: 4px 8px;
+      font-size: 11px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    .btn-refresh:hover {
+      background: #e2e8f0;
+    }
+
+    .section-label {
+      font-size: 10.5px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: #64748b;
+      margin-bottom: 6px;
+    }
+
+    .mode-toggle {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 4px;
+      background: #f1f5f9;
+      border: 1px solid #cbd5e1;
+      border-radius: 9px;
+      padding: 3px;
+      margin-bottom: 12px;
+    }
+
+    .mode-btn {
+      background: transparent;
+      color: #475569;
+      border: 1px solid transparent;
+      border-radius: 7px;
+      padding: 7px 6px;
+      font-size: 11.5px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+
+    .mode-btn.active {
+      background: #ffffff;
+      color: #1a202c;
+      border-color: #cbd5e1;
+      box-shadow: 0 1px 4px rgba(15, 23, 42, 0.1);
+    }
+
+    .mode-btn.active.mono {
+      background: #1a202c;
+      color: #f5f3ee;
+      border-color: #1a202c;
+    }
+
+    .toggle-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      background: #ffffff;
+      border: 1px solid #e2e8f0;
+      border-radius: 10px;
+      padding: 9px 11px;
+      margin-bottom: 12px;
+      cursor: pointer;
+    }
+
+    .toggle-label {
+      font-size: 12px;
+      font-weight: 600;
+      color: #1e293b;
+      line-height: 1.3;
+    }
+
+    .toggle-sub {
+      display: block;
+      font-size: 10.5px;
+      font-weight: 400;
+      color: #64748b;
+      margin-top: 2px;
+    }
+
+    .toggle-checkbox {
+      width: 17px;
+      height: 17px;
+      accent-color: #df7337;
+      cursor: pointer;
+      flex-shrink: 0;
+    }
+
+    .hint {
+      font-size: 11.5px;
+      color: #475569;
+      background: #ffffff;
+      border: 1px solid #e2e8f0;
+      border-radius: 8px;
+      padding: 8px 10px;
+      line-height: 1.45;
+      margin-bottom: 10px;
+    }
+
+    .hint kbd {
+      background: #f1f5f9;
+      border: 1px solid #cbd5e1;
+      border-radius: 4px;
+      padding: 0 4px;
+      font-size: 10.5px;
+      font-weight: 700;
+      color: #1e293b;
+    }
+
+    .open-link {
+      display: block;
+      text-align: center;
+      text-decoration: none;
+      background: #df7337;
+      color: #ffffff;
+      border-radius: 8px;
+      padding: 8px 10px;
+      font-size: 12px;
+      font-weight: 700;
+    }
+
+    .open-link:hover {
+      background: #c85f25;
+    }
+  </style>
+</head>
+<body>
+  <div class="header">
+    <div class="brand">
+      <div class="brand-icon" aria-hidden="true">
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" fill="none">
+          <rect x="4" y="4" width="120" height="120" rx="28" fill="#DF7337"/>
+          <rect x="24" y="30" width="54" height="15" rx="7.5" fill="#1A202C"/>
+          <rect x="24" y="56.5" width="18" height="15" rx="7.5" fill="#1A202C"/>
+          <rect x="48" y="56.5" width="38" height="15" rx="7.5" fill="#F5F3EE"/>
+          <rect x="92" y="56.5" width="14" height="15" rx="7.5" fill="#1A202C"/>
+          <rect x="24" y="83" width="76" height="15" rx="7.5" fill="#1A202C"/>
+        </svg>
+      </div>
+      <div>
+        <h1>sentence miner</h1>
+        <p>mine sentences. learn any language.</p>
+      </div>
+    </div>
+  </div>
+
+  <div class="status-card">
+    <div class="status-left">
+      <span id="status-dot" class="dot"></span>
+      <span id="status-text">Verificando conexão...</span>
+    </div>
+    <button id="refresh-status-btn" type="button" class="btn-refresh">↻</button>
+  </div>
+
+  <div class="section-label">Modo Padrão de Captura</div>
+  <div class="mode-toggle" role="radiogroup" aria-label="Modo padrão">
+    <button type="button" class="mode-btn" data-default-mode="shangrila">Shangrila (Comum)</button>
+    <button type="button" class="mode-btn mono" data-default-mode="monolingue">Monolíngue i+1</button>
+  </div>
+
+  <label class="toggle-row" for="highlight-known-toggle">
+    <span class="toggle-label">
+      Destacar palavras conhecidas nas páginas
+      <span class="toggle-sub">Sublinhado verde discreto + contador de palavras novas no ícone</span>
+    </span>
+    <input id="highlight-known-toggle" type="checkbox" class="toggle-checkbox" />
+  </label>
+
+  <div class="hint">
+    Selecione texto em qualquer site e clique no ícone flutuante ou use <kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>M</kbd> (ou menu de contexto).
+  </div>
+
+  <a class="open-link" href="http://127.0.0.1:8000" target="_blank" rel="noopener noreferrer">
+    Abrir Sentence Miner Web ↗
+  </a>
+
+  <script src="popup.js"></script>
+</body>
+</html>

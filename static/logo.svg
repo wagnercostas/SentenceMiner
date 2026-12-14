@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" fill="none">
+  <rect x="4" y="4" width="120" height="120" rx="28" fill="#DF7337"/>
+  <!-- Row 1: Medium pill aligned left -->
+  <rect x="24" y="30" width="54" height="15" rx="7.5" fill="#1A202C"/>
+  <!-- Row 2: Short dark pill + highlighted mined word pill (off-white) + short dark dot/pill -->
+  <rect x="24" y="56.5" width="18" height="15" rx="7.5" fill="#1A202C"/>
+  <rect x="48" y="56.5" width="38" height="15" rx="7.5" fill="#F5F3EE"/>
+  <rect x="92" y="56.5" width="14" height="15" rx="7.5" fill="#1A202C"/>
+  <!-- Row 3: Long pill aligned left -->
+  <rect x="24" y="83" width="76" height="15" rx="7.5" fill="#1A202C"/>
+</svg>
