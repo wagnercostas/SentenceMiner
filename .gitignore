@@ -1,34 +1,35 @@
-# Python environments & bytecode
+﻿# Ambientes virtuais e empacotamento PyInstaller
 venv/
 .venv/
-__pycache__/
-*.py[cod]
-*$py.class
-*.egg-info/
-
-# PyInstaller / Windows packaging outputs
 build/
 dist/
-dist_stage/
-dist_installer/
+release_pkg/
 *.spec
+*.zip
+*.exe
 
-# Local databases, audio caches, logs & secrets
+# Pastas temporarias / prototipos
+extension_overlay_mvp/
+
+# Bancos locais, caches de audio/video e logs
+__pycache__/
+*.pyc
+*.pyo
 *.db
 *.sqlite
 *.sqlite3
 *.mp3
+*.m4a
 *.wav
-*.log
+*.ogg
+*.lrc
+*.jpg
+*.jpeg
+*.png
+!assets/*.png
+!assets/*.ico
+!extension/*.png
+music_cache/
+audio_cache/
 .env
-.env.*
-
-# Android / Gradle builds
-android_app/.gradle/
-android_app/build/
-
-# OS & IDE artifacts
-.DS_Store
-Thumbs.db
-.vscode/
-.idea/
+*.log

@@ -4,6 +4,8 @@ import hashlib
 import io
 import json
 import os
+import shutil
+import subprocess
 from pathlib import Path
 from typing import Optional
 
@@ -353,3 +355,95 @@ async def ensure_dictation_sentence_audio(
     )
     mp3_path.write_bytes(audio_bytes)
     return mp3_path
+
+
+def get_ffmpeg_executable() -> str:
+    """Returns a usable ffmpeg binary path (bundled imageio-ffmpeg first, fallback to system PATH)."""
+    try:
+        import imageio_ffmpeg
+
+        exe = imageio_ffmpeg.get_ffmpeg_exe()
+        if exe and Path(exe).exists():
+            return exe
+    except Exception:
+        pass
+    sys_ffmpeg = shutil.which("ffmpeg")
+    if sys_ffmpeg:
+        return sys_ffmpeg
+    raise HTTPException(
+        status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+        detail="FFmpeg não encontrado (instale imageio-ffmpeg ou adicione ffmpeg ao PATH).",
+    )
+
+
+def clip_music_segment_to_mp3(
+    source_audio_path: Path,
+    music_dir: Path,
+    video_id: str,
+    start: float,
+    end: float,
+    pad_sec: float = 0.3,
+) -> Path:
+    """
+    Clips a short MP3 excerpt from a local song file with +/- pad_sec margin
+    using ffmpeg, cached inside music_dir for instant reuse in Anki cards.
+    """
+    if not source_audio_path.exists():
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Arquivo de áudio da música não encontrado em cache.",
+        )
+
+    clip_start = max(0.0, float(start) - pad_sec)
+    raw_end = float(end) if float(end) > float(start) else float(start) + 4.0
+    clip_end = max(clip_start + 0.6, raw_end + pad_sec)
+    if clip_end - clip_start > 25.0:
+        clip_end = clip_start + 25.0
+
+    digest = hashlib.sha256(
+        f"{video_id}|{clip_start:.3f}|{clip_end:.3f}".encode("utf-8")
+    ).hexdigest()[:14]
+    out_path = music_dir / f"clip_{video_id}_{digest}.mp3"
+    if out_path.exists() and out_path.stat().st_size > 0:
+        return out_path
+
+    ffmpeg_exe = get_ffmpeg_executable()
+    cmd = [
+        ffmpeg_exe,
+        "-y",
+        "-ss",
+        f"{clip_start:.3f}",
+        "-to",
+        f"{clip_end:.3f}",
+        "-i",
+        str(source_audio_path),
+        "-vn",
+        "-acodec",
+        "libmp3lame",
+        "-ab",
+        "128k",
+        "-ar",
+        "44100",
+        str(out_path),
+    ]
+    creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    try:
+        proc = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            timeout=30,
+            creationflags=creationflags,
+        )
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Erro ao recortar áudio da música com ffmpeg: {exc}",
+        ) from exc
+
+    if proc.returncode != 0 or not out_path.exists() or out_path.stat().st_size == 0:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Falha ao recortar trecho MP3 da música: {(proc.stderr or '')[-240:]}",
+        )
+    return out_path

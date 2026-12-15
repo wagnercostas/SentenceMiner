@@ -1,5 +1,6 @@
 import hashlib
 import html
+import io
 import os
 import re
 import tempfile
@@ -757,3 +758,320 @@ def parse_book_file(raw_bytes: bytes, filename: str) -> dict:
     if lower_name.endswith((".md", ".markdown")):
         return parse_markdown_book(raw_bytes, filename)
     raise ValueError("Envie um arquivo no formato .epub ou .md.")
+
+
+# --- YouTube Music Study Module (yt-dlp + syncedlyrics + LRC parser) ---
+
+_MUSIC_NOISE_BRACKET_RE = re.compile(
+    r"\s*[\(\[]"
+    r"(?:official\s*(?:music\s*)?(?:video|audio|lyric(?:s)?\s*video|visualizer)?|"
+    r"lyric(?:s)?(?:\s*video)?|audio|hd|hq|4k|remastered(?:\s*\d{4})?|"
+    r"explicit|clean|live(?:\s+at[^)\]]*)?|mv|m/v|feat\.?[^)\]]*|ft\.?[^)\]]*|"
+    r"featuring[^)\]]*|prod\.?[^)\]]*|version[^)\]]*|radio\s*edit|acoustic)"
+    r"[\)\]]",
+    re.IGNORECASE,
+)
+_MUSIC_FEAT_INLINE_RE = re.compile(
+    r"\s+(?:feat\.?|ft\.?|featuring)\s+.*$",
+    re.IGNORECASE,
+)
+_MUSIC_ARTIST_SUFFIX_RE = re.compile(
+    r"(?:\s*-\s*Topic$|\s*VEVO$|\s+Official$)",
+    re.IGNORECASE,
+)
+_LRC_TIME_TAG_RE = re.compile(r"\[(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?\]")
+_VIDEO_ID_STRICT_RE = re.compile(r"^[A-Za-z0-9_-]{11}$")
+
+
+def get_music_cache_dir() -> Path:
+    cache_dir = Path(os.getenv("APPDATA", ".")) / "SentenceMiner" / "music_cache"
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    return cache_dir
+
+
+def clean_music_metadata(
+    raw_title: str,
+    raw_artist: str = "",
+    raw_track: str = "",
+) -> tuple[str, str]:
+    """
+    Cleans YouTube video titles and channel names to produce clean track title
+    and artist names suitable for syncedlyrics (.lrc) lookups and display.
+    """
+    artist = (raw_artist or "").strip()
+    artist = _MUSIC_ARTIST_SUFFIX_RE.sub("", artist).strip()
+
+    title_source = (raw_track or "").strip() or (raw_title or "").strip()
+    title_source = _MUSIC_NOISE_BRACKET_RE.sub("", title_source).strip()
+
+    # Split "Artist - Title" if yt-dlp didn't supply a dedicated `track` field
+    if not raw_track and re.search(r"\s[-–—]\s", title_source):
+        parts = re.split(r"\s[-–—]\s", title_source, maxsplit=1)
+        if len(parts) == 2 and parts[0].strip() and parts[1].strip():
+            left_artist = _MUSIC_ARTIST_SUFFIX_RE.sub("", parts[0].strip()).strip()
+            right_title = parts[1].strip()
+            if left_artist:
+                artist = left_artist
+            title_source = right_title
+
+    clean_title = _MUSIC_NOISE_BRACKET_RE.sub("", title_source)
+    clean_title = _MUSIC_FEAT_INLINE_RE.sub("", clean_title)
+    clean_title = re.sub(r"\s*\|\s*.*$", "", clean_title)
+    clean_title = " ".join(clean_title.strip(" -–—\"'").split())
+
+    clean_artist = _MUSIC_FEAT_INLINE_RE.sub("", artist)
+    clean_artist = _MUSIC_ARTIST_SUFFIX_RE.sub("", clean_artist)
+    clean_artist = " ".join(clean_artist.strip(" -–—\"'").split())
+
+    return (clean_title or (raw_title or "Untitled Track").strip(), clean_artist or "Unknown Artist")
+
+
+def parse_lrc_lyrics(lrc_text: str, duration: float = 0.0) -> list[dict]:
+    """
+    Parses standard .lrc synchronized lyrics into structured timestamped verses:
+    [{"index": 0, "start": 12.4, "end": 16.1, "text": "..."}]
+    """
+    if not lrc_text or not lrc_text.strip():
+        return []
+
+    raw_entries: list[tuple[float, str]] = []
+    for raw_line in lrc_text.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        matches = list(_LRC_TIME_TAG_RE.finditer(line))
+        if not matches:
+            continue
+
+        lyric_text = _LRC_TIME_TAG_RE.sub("", line).strip()
+        lyric_text = clean_subtitle_noise(lyric_text)
+        if not lyric_text:
+            continue
+
+        for m in matches:
+            minutes = int(m.group(1))
+            seconds = int(m.group(2))
+            frac_raw = m.group(3) or "0"
+            if len(frac_raw) == 1:
+                frac = int(frac_raw) / 10.0
+            elif len(frac_raw) == 2:
+                frac = int(frac_raw) / 100.0
+            else:
+                frac = int(frac_raw[:3]) / 1000.0
+            start_sec = round(minutes * 60 + seconds + frac, 2)
+            raw_entries.append((start_sec, lyric_text))
+
+    if not raw_entries:
+        return []
+
+    raw_entries.sort(key=lambda item: item[0])
+
+    # Deduplicate consecutive identical timestamps/lines
+    deduped: list[tuple[float, str]] = []
+    for start_sec, text in raw_entries:
+        if deduped and abs(deduped[-1][0] - start_sec) < 0.05 and deduped[-1][1].lower() == text.lower():
+            continue
+        deduped.append((start_sec, text))
+
+    structured: list[dict] = []
+    total = len(deduped)
+    for idx, (start_sec, text) in enumerate(deduped):
+        if idx + 1 < total:
+            next_start = deduped[idx + 1][0]
+            end_sec = max(start_sec + 0.6, min(next_start, start_sec + 18.0))
+        else:
+            if duration and duration > start_sec + 0.5:
+                end_sec = min(float(duration), start_sec + 8.0)
+            else:
+                end_sec = start_sec + 5.0
+        structured.append(
+            {
+                "index": idx,
+                "start": round(start_sec, 2),
+                "end": round(end_sec, 2),
+                "text": text,
+            }
+        )
+    return structured
+
+
+def _find_cached_music_audio(music_dir: Path, video_id: str) -> Optional[Path]:
+    for ext in (".m4a", ".mp3", ".webm", ".opus", ".ogg", ".mp4"):
+        cand = music_dir / f"{video_id}{ext}"
+        if cand.exists() and cand.stat().st_size > 0:
+            return cand
+    return None
+
+
+def _download_cover_image(thumbnail_url: str, target_jpg: Path) -> bool:
+    if not thumbnail_url:
+        return False
+    try:
+        resp = requests.get(
+            thumbnail_url,
+            headers={"User-Agent": "Mozilla/5.0"},
+            timeout=12,
+        )
+        if resp.status_code != 200 or not resp.content:
+            return False
+        try:
+            from PIL import Image
+
+            img = Image.open(io.BytesIO(resp.content)).convert("RGB")
+            img.thumbnail((640, 640))
+            img.save(target_jpg, format="JPEG", quality=88)
+            return True
+        except Exception:
+            target_jpg.write_bytes(resp.content)
+            return True
+    except Exception:
+        return False
+
+
+def ingest_youtube_music(youtube_url: str) -> dict:
+    """
+    Downloads YouTube/YouTube Music audio, cover art, metadata, and fetches
+    synchronized .lrc lyrics (via syncedlyrics, with fallback to YouTube captions).
+    """
+    video_id = extract_youtube_video_id(youtube_url)
+    if not video_id or not _VIDEO_ID_STRICT_RE.fullmatch(video_id):
+        raise ValueError("Link do YouTube inválido. Use uma URL válida do YouTube ou YouTube Music.")
+
+    try:
+        import yt_dlp
+    except ImportError as exc:
+        raise RuntimeError("Biblioteca 'yt-dlp' não instalada no ambiente.") from exc
+
+    music_dir = get_music_cache_dir()
+    canonical_url = f"https://www.youtube.com/watch?v={video_id}"
+    existing_audio = _find_cached_music_audio(music_dir, video_id)
+
+    ydl_opts = {
+        "format": "bestaudio[ext=m4a]/bestaudio[ext=mp3]/bestaudio/best",
+        "outtmpl": str(music_dir / f"{video_id}.%(ext)s"),
+        "quiet": True,
+        "no_warnings": True,
+        "noplaylist": True,
+        "socket_timeout": 20,
+        "nocheckcertificate": False,
+    }
+
+    try:
+        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+            info = ydl.extract_info(canonical_url, download=(existing_audio is None))
+    except Exception as exc:
+        raise RuntimeError(f"Não foi possível baixar o áudio/metadados via yt-dlp: {exc}") from exc
+
+    if not isinstance(info, dict):
+        raise RuntimeError("yt-dlp não retornou metadados válidos para esta música.")
+
+    audio_path = _find_cached_music_audio(music_dir, video_id)
+    if audio_path is None:
+        # Retry download explicitly if format template produced a different filename
+        try:
+            with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+                ydl.download([canonical_url])
+        except Exception as exc:
+            raise RuntimeError(f"Falha ao baixar o arquivo de áudio da música: {exc}") from exc
+        audio_path = _find_cached_music_audio(music_dir, video_id)
+
+    if audio_path is None:
+        raise RuntimeError("Áudio da música não foi encontrado após o download.")
+
+    raw_title = str(info.get("title") or "").strip()
+    raw_track = str(info.get("track") or "").strip()
+    raw_artist = str(
+        info.get("artist")
+        or info.get("creator")
+        or info.get("uploader")
+        or info.get("channel")
+        or ""
+    ).strip()
+    album = str(info.get("album") or "").strip()
+    duration = float(info.get("duration") or 0.0)
+    thumbnail_url = str(info.get("thumbnail") or "").strip()
+    if not thumbnail_url:
+        thumbs = info.get("thumbnails") or []
+        if isinstance(thumbs, list) and thumbs:
+            thumbnail_url = str(thumbs[-1].get("url") or "").strip()
+
+    clean_title, clean_artist = clean_music_metadata(
+        raw_title=raw_title,
+        raw_artist=raw_artist,
+        raw_track=raw_track,
+    )
+
+    cover_path = music_dir / f"{video_id}.jpg"
+    has_cover = cover_path.exists() and cover_path.stat().st_size > 0
+    if not has_cover and thumbnail_url:
+        has_cover = _download_cover_image(thumbnail_url, cover_path)
+
+    # Search synchronized LRC lyrics via syncedlyrics
+    lyrics_lines: list[dict] = []
+    lyrics_source = "none"
+    try:
+        import syncedlyrics
+
+        queries = []
+        if clean_title and clean_artist and clean_artist.lower() != "unknown artist":
+            queries.append(f"{clean_title} {clean_artist}")
+        if clean_title:
+            queries.append(clean_title)
+
+        for q in queries:
+            try:
+                lrc_raw = syncedlyrics.search(q, synced_only=True)
+            except TypeError:
+                lrc_raw = syncedlyrics.search(q)
+            except Exception:
+                lrc_raw = None
+
+            if lrc_raw:
+                parsed = parse_lrc_lyrics(lrc_raw, duration=duration)
+                if parsed:
+                    lyrics_lines = parsed
+                    lyrics_source = "syncedlyrics"
+                    break
+    except Exception:
+        lyrics_lines = []
+
+    # Smart fallback: YouTube captions via youtube-transcript-api
+    if not lyrics_lines:
+        try:
+            _yt_title, _yt_text, _vid, segments = extract_youtube_transcript_with_segments(
+                canonical_url
+            )
+            fallback_lines: list[dict] = []
+            for idx, seg in enumerate(segments or []):
+                txt = clean_subtitle_noise(str(seg.get("text") or ""))
+                if not txt:
+                    continue
+                s = round(float(seg.get("start") or 0.0), 2)
+                e = round(float(seg.get("end") or (s + 4.0)), 2)
+                fallback_lines.append(
+                    {
+                        "index": len(fallback_lines),
+                        "start": s,
+                        "end": max(s + 0.5, e),
+                        "text": txt,
+                    }
+                )
+            if fallback_lines:
+                lyrics_lines = fallback_lines
+                lyrics_source = "youtube_captions"
+        except Exception:
+            pass
+
+    return {
+        "video_id": video_id,
+        "youtube_url": canonical_url,
+        "title": clean_title,
+        "raw_title": raw_title,
+        "artist": clean_artist,
+        "album": album,
+        "duration": round(duration, 2),
+        "audio_filename": audio_path.name,
+        "cover_filename": cover_path.name if has_cover else "",
+        "lyrics_source": lyrics_source,
+        "lyrics_lines": lyrics_lines,
+    }

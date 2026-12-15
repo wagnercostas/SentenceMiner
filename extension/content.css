@@ -30,3 +30,76 @@
 .sm-ext-known-word:hover {
   background-color: rgba(34, 197, 94, 0.25) !important;
 }
+
+/* Page i+1 X-Ray Scanner: unknown words dotted underline */
+.sm-xray-unknown {
+  border-bottom: 1.5px dotted #df7337 !important;
+  border-radius: 2px !important;
+  cursor: pointer !important;
+  transition: background-color 0.14s ease !important;
+}
+
+.sm-xray-unknown:hover {
+  background-color: rgba(223, 115, 55, 0.16) !important;
+}
+
+/* YouTube action bar Study button */
+.sm-yt-study-btn {
+  display: inline-flex !important;
+  align-items: center !important;
+  gap: 6px !important;
+  height: 36px !important;
+  padding: 0 14px !important;
+  margin-left: 8px !important;
+  border-radius: 999px !important;
+  border: 1px solid rgba(223, 115, 55, 0.7) !important;
+  background: #df7337 !important;
+  color: #ffffff !important;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif !important;
+  font-size: 13px !important;
+  font-weight: 700 !important;
+  cursor: pointer !important;
+  white-space: nowrap !important;
+  transition: filter 0.15s ease, transform 0.12s ease !important;
+}
+
+.sm-yt-study-btn:hover:not(:disabled) {
+  filter: brightness(1.07) !important;
+}
+
+.sm-yt-study-btn:disabled {
+  opacity: 0.7 !important;
+  cursor: wait !important;
+}
+
+/* Multi-Platform Video Subtitle Overlay: hide native caption visuals & disable native drag/click
+   ONLY while SentenceMiner overlay is active, keeping DOM mutations alive (NEVER display: none) */
+html.sm-video-overlay-active #movie_player .ytp-caption-window-container,
+html.sm-video-overlay-active #movie_player .ytp-caption-window-container *,
+html.sm-video-overlay-active .player-timedtext,
+html.sm-video-overlay-active .player-timedtext *,
+html.sm-video-overlay-active .atvwebplayersdk-captions-overlay,
+html.sm-video-overlay-active .atvwebplayersdk-captions-overlay *,
+html.sm-video-overlay-active .dss-subtitle-renderer-wrapper,
+html.sm-video-overlay-active .dss-subtitle-renderer-wrapper *,
+html.sm-video-overlay-active [data-sm-hidden-native-caption="1"],
+html.sm-video-overlay-active [data-sm-hidden-native-caption="1"] * {
+  opacity: 0 !important;
+  pointer-events: none !important;
+}
+
+#sm-video-overlay-host {
+  all: initial;
+  position: absolute !important;
+  bottom: 68px !important;
+  left: 50% !important;
+  transform: translateX(-50%) !important;
+  z-index: 2147483647 !important;
+  pointer-events: auto !important;
+  max-width: min(92%, 920px) !important;
+  width: max-content !important;
+}
+
+#sm-video-overlay-host[data-sm-fixed-fallback="1"] {
+  position: fixed !important;
+}

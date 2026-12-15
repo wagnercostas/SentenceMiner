@@ -1,4 +1,5 @@
 import asyncio
+import base64
 import datetime
 import hashlib
 import html
@@ -75,6 +76,7 @@ from audio_service import (
     DEFAULT_VOICE,
     SUPPORTED_SPEECH_RATES,
     SUPPORTED_VOICES,
+    clip_music_segment_to_mp3,
     ensure_dictation_sentence_audio,
     generate_compound_audio_base64,
     generate_compound_audio_bytes,
@@ -87,17 +89,22 @@ from audio_service import (
     synthesize_mp3_bytes,
 )
 from ingest_service import (
+    _find_cached_music_audio,
     clean_subtitle_noise,
     extract_article_from_url,
     extract_youtube_transcript,
     extract_youtube_transcript_with_segments,
+    get_music_cache_dir,
+    ingest_youtube_music,
     parse_book_file,
     parse_subtitle_text,
     parse_subtitle_with_segments,
 )
 from nlp_service import (
+    detect_false_friend,
     ensure_nltk_resources,
     fast_lemma_variants,
+    fetch_dictionary_info,
     fetch_reverso_examples,
     fetch_tatoeba_examples,
     get_collocations,
@@ -468,6 +475,13 @@ class TextResponse(BaseModel):
     video_id: str = ""
     segments: list[MediaSegment] = Field(default_factory=list)
     media_url: str = ""
+    status: str = "active"
+    collection_tag: str = ""
+    last_opened_at: str = ""
+    last_scroll_index: int = 0
+    comprehension_pct: float = 0.0
+    i_plus_1_count: int = 0
+    total_words: int = 0
 
 
 class ItemCreate(BaseModel):
@@ -484,6 +498,7 @@ class ItemCreate(BaseModel):
     source_type: Optional[str] = None
     card_mode: str = DEFAULT_CARD_MODE
     deck_name: str = ANKI_DECK_NAME
+    custom_audio_file: str = ""
 
 
 class ItemUpdate(BaseModel):
@@ -502,6 +517,7 @@ class ItemUpdate(BaseModel):
     card_mode: Optional[str] = None
     synced_anki: Optional[bool] = None
     target_deck: Optional[str] = None
+    custom_audio_file: Optional[str] = None
 
 
 class ItemResponse(BaseModel):
@@ -526,6 +542,7 @@ class ItemResponse(BaseModel):
     duplicate_in_anki: bool = False
     duplicate_count: int = 0
     duplicate_warning: Optional[str] = None
+    custom_audio_file: str = ""
 
 
 class EnsureModelsResponse(BaseModel):
@@ -573,6 +590,59 @@ class ExtensionCaptureResponse(BaseModel):
     anki_model: Optional[str] = None
     anki_note_id: Optional[int] = None
     warning: Optional[str] = None
+    false_friend_warning: Optional[str] = None
+
+
+class ExtensionPageScanRequest(BaseModel):
+    words: list[str] = Field(default_factory=list)
+
+
+class ExtensionPageScanResponse(BaseModel):
+    unknown_words: list[str] = Field(default_factory=list)
+    known_count: int = 0
+    total_unique: int = 0
+    comprehension_pct: float = 100.0
+
+
+class ExtensionIngestHtmlRequest(BaseModel):
+    url: str = ""
+    title: str = ""
+    text: str = Field(..., min_length=1)
+    collection_tag: Optional[str] = None
+
+
+class ExtensionIngestHtmlResponse(BaseModel):
+    status: str = "ok"
+    id: int
+    title: str
+    source_type: str = "web"
+    collection_tag: str = ""
+    word_count: int = 0
+
+
+class ExtensionQuickLookupResponse(BaseModel):
+    word: str
+    lemma: str = ""
+    ipa: str = ""
+    definition: str = ""
+    term_translation: str = ""
+    false_friend_warning: Optional[str] = None
+    audio_url: str = ""
+
+
+class ExtensionQuickLookupPostRequest(BaseModel):
+    word: str = Field(..., min_length=1, max_length=120)
+    sentence: str = Field("", max_length=1000)
+
+
+class ExtensionQuickLookupPostResponse(BaseModel):
+    word: str
+    is_known: bool = False
+    ipa: str = ""
+    definition_en: str = ""
+    word_translation_pt: str = ""
+    sentence_translation_pt: str = ""
+    false_friend_warning: Optional[str] = None
 
 
 class ExtensionFolderResponse(BaseModel):
@@ -601,6 +671,7 @@ class LookupResponse(BaseModel):
     source: str
     examples: list[ExamplePair]
     collocations: list[str] = Field(default_factory=list)
+    false_friend_warning: Optional[str] = None
 
 
 class CollocationsResponse(BaseModel):
@@ -646,6 +717,84 @@ class DifficultyAnalysisResponse(BaseModel):
     preview_title: str = ""
 
 
+class MusicImportRequest(BaseModel):
+    url: str = Field(..., min_length=5)
+
+
+class MusicLyricLine(BaseModel):
+    index: int
+    start: float
+    end: float
+    text: str
+
+
+class MusicTrackResponse(BaseModel):
+    id: int
+    video_id: str
+    youtube_url: str = ""
+    title: str
+    artist: str
+    album: str = ""
+    duration: float = 0.0
+    audio_url: str
+    cover_url: str = ""
+    lyrics_source: str = "none"
+    lyrics_lines: list[MusicLyricLine] = Field(default_factory=list)
+    comprehension_pct: float = 0.0
+    i_plus_1_count: int = 0
+    vocal_density_wpm: float = 0.0
+    total_words: int = 0
+    level_badge: str = ""
+    created_at: str = ""
+    status: str = "active"
+    collection_tag: str = ""
+    last_opened_at: str = ""
+    last_scroll_index: int = 0
+
+
+class LibraryArchiveRequest(BaseModel):
+    item_type: str = Field(..., min_length=1)
+    item_id: str | int
+    status: str = "archived"
+
+
+class LibraryMetadataUpdateRequest(BaseModel):
+    item_type: str = Field(..., min_length=1)
+    item_id: str | int
+    collection_tag: Optional[str] = None
+    last_scroll_index: Optional[int] = None
+    touch_opened: bool = False
+
+
+class LibraryCleanupRequest(BaseModel):
+    mode: str = Field("mastered_100", min_length=1)
+    dry_run: bool = False
+
+
+class DailyGoalsUpdateRequest(BaseModel):
+    daily_cards_goal: int = Field(..., ge=1, le=500)
+    daily_minutes_goal: int = Field(..., ge=1, le=600)
+
+
+class DailyGoalHeartbeatRequest(BaseModel):
+    seconds: int = Field(30, ge=1, le=120)
+    activity_type: str = "reading"
+
+
+class MusicClipRequest(BaseModel):
+    video_id: str = Field(..., min_length=11, max_length=11)
+    start: float = Field(..., ge=0.0)
+    end: float = Field(..., ge=0.0)
+    word: str = ""
+
+
+class MusicClipResponse(BaseModel):
+    clip_filename: str
+    clip_url: str
+    start: float
+    end: float
+
+
 class ReversoSearchResponse(BaseModel):
     term: str
     lemma: str = ""
@@ -654,6 +803,7 @@ class ReversoSearchResponse(BaseModel):
     term_translation: str = ""
     source: str = "reverso"
     examples: list[ExamplePair] = Field(default_factory=list)
+    false_friend_warning: Optional[str] = None
 
 
 class SourceItemResponse(BaseModel):
@@ -746,6 +896,7 @@ def normalize_source_type(source_type: Optional[str]) -> str:
         "youtube": "youtube",
         "subtitle": "subtitle",
         "book": "book",
+        "music": "music",
         "extension": "extension",
         "text": "text",
         "manual": "text",
@@ -832,6 +983,10 @@ def init_db() -> None:
             ("segments_json", "TEXT NOT NULL DEFAULT ''"),
             ("video_id", "TEXT NOT NULL DEFAULT ''"),
             ("media_url", "TEXT NOT NULL DEFAULT ''"),
+            ("status", "TEXT DEFAULT 'active'"),
+            ("collection_tag", "TEXT DEFAULT ''"),
+            ("last_opened_at", "TEXT DEFAULT ''"),
+            ("last_scroll_index", "INTEGER DEFAULT 0"),
         ]
         for col_name, col_def in text_migrations:
             if col_name not in existing_text_cols:
@@ -886,6 +1041,91 @@ def init_db() -> None:
                 back_translation TEXT NOT NULL DEFAULT '',
                 similarity_score REAL DEFAULT 0.0,
                 created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )
+            """
+        )
+
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS music_tracks (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                video_id TEXT UNIQUE NOT NULL,
+                youtube_url TEXT NOT NULL DEFAULT '',
+                title TEXT NOT NULL DEFAULT '',
+                artist TEXT NOT NULL DEFAULT '',
+                album TEXT NOT NULL DEFAULT '',
+                duration REAL DEFAULT 0.0,
+                audio_filename TEXT NOT NULL DEFAULT '',
+                cover_filename TEXT NOT NULL DEFAULT '',
+                lyrics_source TEXT NOT NULL DEFAULT 'none',
+                lyrics_json TEXT NOT NULL DEFAULT '[]',
+                comprehension_pct REAL DEFAULT 0.0,
+                i_plus_1_count INTEGER DEFAULT 0,
+                vocal_density_wpm REAL DEFAULT 0.0,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )
+            """
+        )
+
+        existing_item_cols2 = {
+            row["name"] for row in conn.execute("PRAGMA table_info(items)").fetchall()
+        }
+        if "custom_audio_file" not in existing_item_cols2:
+            try:
+                conn.execute("ALTER TABLE items ADD COLUMN custom_audio_file TEXT DEFAULT ''")
+            except sqlite3.OperationalError:
+                pass
+
+        existing_music_cols = {
+            row["name"] for row in conn.execute("PRAGMA table_info(music_tracks)").fetchall()
+        }
+        music_migrations = [
+            ("status", "TEXT DEFAULT 'active'"),
+            ("collection_tag", "TEXT DEFAULT ''"),
+            ("last_opened_at", "TEXT DEFAULT ''"),
+            ("last_scroll_index", "INTEGER DEFAULT 0"),
+        ]
+        for col_name, col_def in music_migrations:
+            if col_name not in existing_music_cols:
+                try:
+                    conn.execute(f"ALTER TABLE music_tracks ADD COLUMN {col_name} {col_def}")
+                except sqlite3.OperationalError:
+                    pass
+
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS user_goals (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                daily_cards_goal INTEGER NOT NULL DEFAULT 10,
+                daily_minutes_goal INTEGER NOT NULL DEFAULT 15,
+                updated_at TEXT DEFAULT CURRENT_TIMESTAMP
+            )
+            """
+        )
+        conn.execute(
+            """
+            INSERT OR IGNORE INTO user_goals (id, daily_cards_goal, daily_minutes_goal)
+            VALUES (1, 10, 15)
+            """
+        )
+
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS daily_study_log (
+                study_date TEXT PRIMARY KEY,
+                immersion_seconds INTEGER NOT NULL DEFAULT 0,
+                cards_mined INTEGER NOT NULL DEFAULT 0,
+                cards_sent INTEGER NOT NULL DEFAULT 0,
+                updated_at TEXT DEFAULT CURRENT_TIMESTAMP
+            )
+            """
+        )
+
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS app_meta (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL DEFAULT ''
             )
             """
         )
@@ -1169,6 +1409,7 @@ def row_to_item(
         "duplicate_in_anki": duplicate_in_anki,
         "duplicate_count": duplicate_count,
         "duplicate_warning": duplicate_warning,
+        "custom_audio_file": (row["custom_audio_file"] or "") if "custom_audio_file" in keys else "",
     }
 
 
@@ -1834,7 +2075,7 @@ async def _send_single_item_to_anki(
             """
             SELECT id, text_id, term, lemma, sentence, translation, ipa, definition,
                    examples_json, voice, speech_rate, source_type, card_mode, created_at,
-                   synced_anki, target_deck, sent_at
+                   synced_anki, target_deck, sent_at, custom_audio_file
             FROM items
             WHERE id = ?
             """,
@@ -1865,9 +2106,19 @@ async def _send_single_item_to_anki(
             )
 
     examples = parse_examples_json(row["examples_json"])
-    audio_base64 = await generate_compound_audio_base64(
-        row["term"], row["sentence"], selected_voice, selected_rate
-    )
+    custom_audio_name = str(row["custom_audio_file"] or "").strip() if "custom_audio_file" in row.keys() else ""
+    audio_base64 = ""
+    if custom_audio_name and re.fullmatch(r"clip_[A-Za-z0-9_-]{11}_[a-f0-9]{8,32}\.mp3", custom_audio_name):
+        try:
+            clip_path = _safe_resolve_under_dir(get_music_cache_dir(), custom_audio_name)
+            if clip_path.exists() and clip_path.stat().st_size > 0:
+                audio_base64 = base64.b64encode(clip_path.read_bytes()).decode("ascii")
+        except Exception:
+            audio_base64 = ""
+    if not audio_base64:
+        audio_base64 = await generate_compound_audio_base64(
+            row["term"], row["sentence"], selected_voice, selected_rate
+        )
     audio_filename = f"sm_{item_id}.mp3"
 
     await asyncio.to_thread(
@@ -1925,6 +2176,9 @@ async def _send_single_item_to_anki(
         }
         note_tags = ["sentence-miner"]
 
+    if normalize_source_type(row["source_type"]) == "music" and "source::music" not in note_tags:
+        note_tags.append("source::music")
+
     note_id = await asyncio.to_thread(
         invoke_ankiconnect,
         "addNote",
@@ -1973,6 +2227,8 @@ async def _send_single_item_to_anki(
             """,
             (item_id,),
         ).fetchone()
+
+    _record_daily_card_activity(sent_delta=1)
 
     return {
         "item": row_to_item(updated),
@@ -2475,6 +2731,7 @@ app.add_middleware(
 
 
 @app.get("/api/extension/examples", response_model=ExtensionExamplesResponse)
+@app.get("/api/reverso/examples", response_model=ExtensionExamplesResponse)
 async def extension_examples(term: str = Query("")):
     clean_term = " ".join((term or "").strip().split())
     if not clean_term:
@@ -2573,6 +2830,7 @@ async def reverso_direct_search(
             "term_translation": str(data.get("term_translation") or "").strip(),
             "source": str(data.get("source") or "reverso").strip() or "reverso",
             "examples": cleaned_examples,
+            "false_friend_warning": data.get("false_friend_warning") or detect_false_friend(clean_term, str(data.get("lemma") or "")) or None,
         }
     except Exception:
         return {
@@ -2583,6 +2841,7 @@ async def reverso_direct_search(
             "term_translation": "",
             "source": "reverso",
             "examples": [],
+            "false_friend_warning": detect_false_friend(clean_term) or None,
         }
 
 
@@ -3046,6 +3305,1056 @@ async def analyze_difficulty(request: Request):
 
     known_words = _load_exact_known_words_from_db()
     return _analyze_text_difficulty_metrics(raw_content, known_words, preview_title=preview_title)
+
+
+# --- 4. YouTube Music Study Module (/api/music/*) ---
+
+_MUSIC_VIDEO_ID_RE = re.compile(r"^[A-Za-z0-9_-]{11}$")
+_MUSIC_CLIP_FILE_RE = re.compile(r"^clip_[A-Za-z0-9_-]{11}_[a-f0-9]{8,32}\.mp3$")
+
+
+def _validate_music_video_id(video_id: str) -> str:
+    clean = os.path.basename((video_id or "").strip())
+    if clean != (video_id or "").strip() or not _MUSIC_VIDEO_ID_RE.fullmatch(clean):
+        raise HTTPException(status_code=400, detail="Identificador de vídeo do YouTube inválido.")
+    return clean
+
+
+def _compute_music_lyrics_metrics(
+    lyrics_lines: list[dict],
+    duration: float,
+    known_words: set[str],
+) -> dict:
+    joined_text = "\n".join(str(line.get("text") or "").strip() for line in lyrics_lines if line.get("text"))
+    metrics = _analyze_text_difficulty_metrics(joined_text, known_words)
+    total_words = int(metrics.get("total_words") or 0)
+    duration_min = (float(duration) / 60.0) if duration and duration > 5 else 0.0
+    vocal_density = round(total_words / duration_min, 1) if duration_min > 0 else 0.0
+
+    # Verse-level i+1 count (verses with >= 2 words and exactly 1 unknown word)
+    verse_i_plus_1 = 0
+    for line in lyrics_lines:
+        txt = str(line.get("text") or "").strip()
+        if not txt:
+            continue
+        toks = [
+            t.replace("’", "'").strip().lower().strip("'-")
+            for t in _DIFFICULTY_WORD_RE.findall(txt)
+        ]
+        toks = [t for t in toks if t and re.search(r"[a-z]", t)]
+        if len(toks) < 2:
+            continue
+        unknown_u = {t for t in toks if t not in known_words}
+        if len(unknown_u) == 1:
+            verse_i_plus_1 += 1
+
+    return {
+        "comprehension_pct": float(metrics.get("comprehension_pct") or 0.0),
+        "i_plus_1_count": verse_i_plus_1,
+        "vocal_density_wpm": vocal_density,
+        "total_words": total_words,
+        "level_badge": str(metrics.get("level_badge") or ""),
+    }
+
+
+def _music_row_to_response(row: sqlite3.Row, known_words: set[str], include_lines: bool = True) -> dict:
+    video_id = str(row["video_id"])
+    try:
+        parsed_lines = json.loads(row["lyrics_json"] or "[]")
+        if not isinstance(parsed_lines, list):
+            parsed_lines = []
+    except Exception:
+        parsed_lines = []
+
+    duration = float(row["duration"] or 0.0)
+    live_metrics = _compute_music_lyrics_metrics(parsed_lines, duration, known_words)
+    cover_filename = str(row["cover_filename"] or "").strip()
+    row_keys = set(row.keys())
+    return {
+        "id": int(row["id"]),
+        "video_id": video_id,
+        "youtube_url": str(row["youtube_url"] or ""),
+        "title": str(row["title"] or ""),
+        "artist": str(row["artist"] or ""),
+        "album": str(row["album"] or ""),
+        "duration": duration,
+        "audio_url": f"/api/music/audio/{video_id}",
+        "cover_url": f"/api/music/cover/{video_id}" if cover_filename else "",
+        "lyrics_source": str(row["lyrics_source"] or "none"),
+        "lyrics_lines": parsed_lines if include_lines else [],
+        "comprehension_pct": live_metrics["comprehension_pct"],
+        "i_plus_1_count": live_metrics["i_plus_1_count"],
+        "vocal_density_wpm": live_metrics["vocal_density_wpm"],
+        "total_words": live_metrics["total_words"],
+        "level_badge": live_metrics["level_badge"],
+        "created_at": str(row["created_at"] or ""),
+        "status": str(row["status"] or "active") if "status" in row_keys else "active",
+        "collection_tag": str(row["collection_tag"] or "") if "collection_tag" in row_keys else "",
+        "last_opened_at": str(row["last_opened_at"] or "") if "last_opened_at" in row_keys else "",
+        "last_scroll_index": int(row["last_scroll_index"] or 0) if "last_scroll_index" in row_keys else 0,
+    }
+
+
+@app.post("/api/music/import", response_model=MusicTrackResponse)
+async def api_import_youtube_music(payload: MusicImportRequest):
+    safe_url = validate_external_url(payload.url, require_youtube=True)
+    try:
+        ingested = await asyncio.to_thread(ingest_youtube_music, safe_url)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(
+            status_code=502,
+            detail=f"Erro ao importar música do YouTube: {exc}",
+        ) from exc
+
+    known_words = _load_exact_known_words_from_db()
+    lyrics_lines = ingested.get("lyrics_lines") or []
+    duration = float(ingested.get("duration") or 0.0)
+    metrics = _compute_music_lyrics_metrics(lyrics_lines, duration, known_words)
+    lyrics_json = json.dumps(lyrics_lines, ensure_ascii=False)
+
+    with get_db_connection() as conn:
+        conn.execute(
+            """
+            INSERT INTO music_tracks (
+                video_id, youtube_url, title, artist, album, duration,
+                audio_filename, cover_filename, lyrics_source, lyrics_json,
+                comprehension_pct, i_plus_1_count, vocal_density_wpm
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(video_id) DO UPDATE SET
+                youtube_url = excluded.youtube_url,
+                title = excluded.title,
+                artist = excluded.artist,
+                album = excluded.album,
+                duration = excluded.duration,
+                audio_filename = excluded.audio_filename,
+                cover_filename = excluded.cover_filename,
+                lyrics_source = excluded.lyrics_source,
+                lyrics_json = excluded.lyrics_json,
+                comprehension_pct = excluded.comprehension_pct,
+                i_plus_1_count = excluded.i_plus_1_count,
+                vocal_density_wpm = excluded.vocal_density_wpm
+            """,
+            (
+                ingested["video_id"],
+                ingested["youtube_url"],
+                ingested["title"],
+                ingested["artist"],
+                ingested["album"],
+                duration,
+                ingested["audio_filename"],
+                ingested["cover_filename"],
+                ingested["lyrics_source"],
+                lyrics_json,
+                metrics["comprehension_pct"],
+                metrics["i_plus_1_count"],
+                metrics["vocal_density_wpm"],
+            ),
+        )
+        conn.commit()
+        row = conn.execute(
+            "SELECT * FROM music_tracks WHERE video_id = ?",
+            (ingested["video_id"],),
+        ).fetchone()
+
+    return _music_row_to_response(row, known_words, include_lines=True)
+
+
+@app.get("/api/music/library", response_model=list[MusicTrackResponse])
+def api_music_library():
+    known_words = _load_exact_known_words_from_db()
+    with get_db_connection() as conn:
+        rows = conn.execute("SELECT * FROM music_tracks ORDER BY id DESC").fetchall()
+    return [_music_row_to_response(r, known_words, include_lines=False) for r in rows]
+
+
+@app.get("/api/music/track/{video_id}", response_model=MusicTrackResponse)
+def api_get_music_track(video_id: str):
+    clean_vid = _validate_music_video_id(video_id)
+    known_words = _load_exact_known_words_from_db()
+    now_iso = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+    with get_db_connection() as conn:
+        row = conn.execute(
+            "SELECT * FROM music_tracks WHERE video_id = ?",
+            (clean_vid,),
+        ).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Música não encontrada na biblioteca.")
+        conn.execute(
+            "UPDATE music_tracks SET last_opened_at = ? WHERE video_id = ?",
+            (now_iso, clean_vid),
+        )
+        conn.commit()
+        row = conn.execute(
+            "SELECT * FROM music_tracks WHERE video_id = ?",
+            (clean_vid,),
+        ).fetchone()
+    return _music_row_to_response(row, known_words, include_lines=True)
+
+
+@app.delete("/api/music/track/{video_id}")
+def api_delete_music_track(video_id: str):
+    clean_vid = _validate_music_video_id(video_id)
+    with get_db_connection() as conn:
+        deleted, resolved_vid, deleted_files = _delete_music_track_and_files(conn, clean_vid)
+        conn.commit()
+    if not deleted:
+        raise HTTPException(status_code=404, detail="Música não encontrada na biblioteca.")
+    return {"ok": True, "video_id": resolved_vid, "deleted_files": deleted_files}
+
+
+@app.get("/api/music/audio/{video_id}")
+def api_serve_music_audio(video_id: str):
+    clean_vid = _validate_music_video_id(video_id)
+    music_dir = get_music_cache_dir()
+    audio_filename = ""
+    with get_db_connection() as conn:
+        row = conn.execute(
+            "SELECT audio_filename FROM music_tracks WHERE video_id = ?",
+            (clean_vid,),
+        ).fetchone()
+        if row and row["audio_filename"]:
+            audio_filename = str(row["audio_filename"]).strip()
+
+    if audio_filename:
+        audio_path = _safe_resolve_under_dir(music_dir, os.path.basename(audio_filename))
+    else:
+        found = _find_cached_music_audio(music_dir, clean_vid)
+        if not found:
+            raise HTTPException(status_code=404, detail="Áudio da música não encontrado.")
+        audio_path = _safe_resolve_under_dir(music_dir, os.path.basename(found.name))
+
+    if not audio_path.exists():
+        raise HTTPException(status_code=404, detail="Arquivo de áudio da música não encontrado.")
+
+    ext = audio_path.suffix.lower()
+    mime_map = {
+        ".m4a": "audio/mp4",
+        ".mp4": "audio/mp4",
+        ".mp3": "audio/mpeg",
+        ".webm": "audio/webm",
+        ".opus": "audio/ogg",
+        ".ogg": "audio/ogg",
+    }
+    media_type = mime_map.get(ext) or mimetypes.guess_type(str(audio_path))[0] or "audio/mpeg"
+    # Starlette FileResponse natively handles HTTP Range requests (206 Partial Content)
+    return FileResponse(str(audio_path), media_type=media_type)
+
+
+@app.get("/api/music/cover/{video_id}")
+def api_serve_music_cover(video_id: str):
+    clean_vid = _validate_music_video_id(video_id)
+    music_dir = get_music_cache_dir()
+    cover_path = _safe_resolve_under_dir(music_dir, f"{clean_vid}.jpg")
+    if not cover_path.exists():
+        raise HTTPException(status_code=404, detail="Capa do álbum não encontrada.")
+    return FileResponse(str(cover_path), media_type="image/jpeg")
+
+
+@app.post("/api/music/clip-audio", response_model=MusicClipResponse)
+async def api_clip_music_audio(payload: MusicClipRequest):
+    clean_vid = _validate_music_video_id(payload.video_id)
+    music_dir = get_music_cache_dir()
+    audio_filename = ""
+    with get_db_connection() as conn:
+        row = conn.execute(
+            "SELECT audio_filename FROM music_tracks WHERE video_id = ?",
+            (clean_vid,),
+        ).fetchone()
+        if row and row["audio_filename"]:
+            audio_filename = str(row["audio_filename"]).strip()
+
+    if audio_filename:
+        source_path = _safe_resolve_under_dir(music_dir, os.path.basename(audio_filename))
+    else:
+        found = _find_cached_music_audio(music_dir, clean_vid)
+        if not found:
+            raise HTTPException(status_code=404, detail="Áudio da música não encontrado em cache.")
+        source_path = _safe_resolve_under_dir(music_dir, os.path.basename(found.name))
+
+    clip_path = await asyncio.to_thread(
+        clip_music_segment_to_mp3,
+        source_path,
+        music_dir,
+        clean_vid,
+        payload.start,
+        payload.end,
+        0.3,
+    )
+    safe_clip = _safe_resolve_under_dir(music_dir, os.path.basename(clip_path.name))
+    return {
+        "clip_filename": safe_clip.name,
+        "clip_url": f"/api/music/clip/{safe_clip.name}",
+        "start": max(0.0, round(payload.start - 0.3, 2)),
+        "end": round(max(payload.end, payload.start + 0.6) + 0.3, 2),
+    }
+
+
+@app.get("/api/music/clip/{clip_filename}")
+def api_serve_music_clip(clip_filename: str):
+    clean_name = os.path.basename(clip_filename or "")
+    if clean_name != (clip_filename or "") or not _MUSIC_CLIP_FILE_RE.fullmatch(clean_name):
+        raise HTTPException(status_code=400, detail="Nome de recorte de áudio inválido.")
+    clip_path = _safe_resolve_under_dir(get_music_cache_dir(), clean_name)
+    if not clip_path.exists():
+        raise HTTPException(status_code=404, detail="Recorte de áudio não encontrado.")
+    return FileResponse(str(clip_path), media_type="audio/mpeg")
+
+
+# --- Library Management, Physical Cleanup & Daily Goals ---
+
+
+def _normalize_library_item_type(raw_type: str) -> str:
+    clean = (raw_type or "").strip().lower()
+    if clean in ("music", "musica", "música", "track"):
+        return "music"
+    if clean in ("text", "texts", "manual", "web", "youtube", "subtitle", "book", "document"):
+        return "text"
+    raise HTTPException(status_code=400, detail="Tipo de item da biblioteca inválido.")
+
+
+def _safe_unlink_file(base_dir: Path, filename: str, deleted_list: list[str]) -> None:
+    clean = os.path.basename((filename or "").strip())
+    if not clean or clean in (".", ".."):
+        return
+    try:
+        target = _safe_resolve_under_dir(base_dir, clean)
+        if target.is_file():
+            target.unlink(missing_ok=True)
+            deleted_list.append(clean)
+    except Exception:
+        pass
+
+
+def _delete_music_track_and_files(
+    conn: sqlite3.Connection, identifier: str | int
+) -> tuple[bool, str, list[str]]:
+    raw = str(identifier).strip()
+    row = None
+    if raw.isdigit():
+        row = conn.execute(
+            "SELECT id, video_id, audio_filename, cover_filename FROM music_tracks WHERE id = ?",
+            (int(raw),),
+        ).fetchone()
+    if row is None:
+        clean_vid = _validate_music_video_id(raw)
+        row = conn.execute(
+            "SELECT id, video_id, audio_filename, cover_filename FROM music_tracks WHERE video_id = ?",
+            (clean_vid,),
+        ).fetchone()
+    if not row:
+        return False, raw, []
+
+    vid = str(row["video_id"])
+    deleted_files: list[str] = []
+    music_dir = get_music_cache_dir()
+
+    # Remove DB record only (preserve known_vocabulary and items history intact)
+    conn.execute("DELETE FROM music_tracks WHERE id = ?", (int(row["id"]),))
+
+    # Collect physical files to delete safely inside music_cache
+    candidates = set()
+    if row["audio_filename"]:
+        candidates.add(os.path.basename(str(row["audio_filename"]).strip()))
+    if row["cover_filename"]:
+        candidates.add(os.path.basename(str(row["cover_filename"]).strip()))
+    for ext in (".mp3", ".m4a", ".webm", ".opus", ".ogg", ".mp4", ".jpg", ".jpeg", ".png", ".webp"):
+        candidates.add(f"{vid}{ext}")
+
+    # Also collect any clip files generated for this video_id
+    try:
+        for entry in music_dir.glob(f"clip_{vid}_*.mp3"):
+            if entry.is_file():
+                candidates.add(entry.name)
+    except Exception:
+        pass
+
+    for fname in sorted(candidates):
+        _safe_unlink_file(music_dir, fname, deleted_files)
+
+    return True, vid, deleted_files
+
+
+def _delete_text_and_files(
+    conn: sqlite3.Connection, text_id: int
+) -> tuple[bool, int, list[str]]:
+    row = conn.execute(
+        "SELECT id, source_hash, media_url FROM texts WHERE id = ?",
+        (text_id,),
+    ).fetchone()
+    if not row:
+        return False, text_id, []
+
+    deleted_files: list[str] = []
+    source_hash = str(row["source_hash"] or "").strip()
+    media_url = str(row["media_url"] or "").strip()
+
+    # Delete text and its reading_progress; preserve known_vocabulary and items intact
+    conn.execute("DELETE FROM texts WHERE id = ?", (text_id,))
+    if source_hash:
+        conn.execute("DELETE FROM reading_progress WHERE source_hash = ?", (source_hash,))
+
+    if media_url.startswith("/api/media/"):
+        media_fname = os.path.basename(media_url.split("/api/media/", 1)[1].split("?", 1)[0])
+        _safe_unlink_file(get_audio_cache_dir(), media_fname, deleted_files)
+
+    return True, text_id, deleted_files
+
+
+def _parse_sqlite_ts_utc(raw_ts: str) -> Optional[datetime.datetime]:
+    s = (raw_ts or "").strip()
+    if not s:
+        return None
+    for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%dT%H:%M:%S", "%Y-%m-%d"):
+        try:
+            dt = datetime.datetime.strptime(s[:19], fmt)
+            return dt.replace(tzinfo=datetime.timezone.utc)
+        except ValueError:
+            continue
+    try:
+        dt = datetime.datetime.fromisoformat(s.replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=datetime.timezone.utc)
+        return dt
+    except Exception:
+        return None
+
+
+@app.delete("/api/library/item/{item_type}/{item_id}")
+def api_delete_library_item(item_type: str, item_id: str):
+    norm_type = _normalize_library_item_type(item_type)
+    with get_db_connection() as conn:
+        if norm_type == "music":
+            deleted, resolved_id, deleted_files = _delete_music_track_and_files(conn, item_id)
+        else:
+            if not str(item_id).strip().isdigit():
+                raise HTTPException(status_code=400, detail="ID de texto inválido.")
+            deleted, resolved_id, deleted_files = _delete_text_and_files(conn, int(item_id))
+        conn.commit()
+
+    if not deleted:
+        raise HTTPException(status_code=404, detail="Item não encontrado na biblioteca.")
+
+    return {
+        "ok": True,
+        "item_type": norm_type,
+        "item_id": resolved_id,
+        "deleted_files": deleted_files,
+    }
+
+
+@app.post("/api/library/archive")
+def api_archive_library_item(payload: LibraryArchiveRequest):
+    norm_type = _normalize_library_item_type(payload.item_type)
+    new_status = (payload.status or "archived").strip().lower()
+    if new_status not in ("active", "archived"):
+        raise HTTPException(status_code=400, detail="Status inválido. Use 'active' ou 'archived'.")
+
+    raw_id = str(payload.item_id).strip()
+    with get_db_connection() as conn:
+        if norm_type == "music":
+            if raw_id.isdigit():
+                cur = conn.execute(
+                    "UPDATE music_tracks SET status = ? WHERE id = ?",
+                    (new_status, int(raw_id)),
+                )
+            else:
+                clean_vid = _validate_music_video_id(raw_id)
+                cur = conn.execute(
+                    "UPDATE music_tracks SET status = ? WHERE video_id = ?",
+                    (new_status, clean_vid),
+                )
+        else:
+            if not raw_id.isdigit():
+                raise HTTPException(status_code=400, detail="ID de texto inválido.")
+            cur = conn.execute(
+                "UPDATE texts SET status = ? WHERE id = ?",
+                (new_status, int(raw_id)),
+            )
+        conn.commit()
+        if cur.rowcount == 0:
+            raise HTTPException(status_code=404, detail="Item não encontrado na biblioteca.")
+
+    return {
+        "ok": True,
+        "item_type": norm_type,
+        "item_id": raw_id,
+        "status": new_status,
+    }
+
+
+@app.post("/api/library/metadata")
+@app.patch("/api/library/metadata")
+def api_update_library_metadata(payload: LibraryMetadataUpdateRequest):
+    norm_type = _normalize_library_item_type(payload.item_type)
+    raw_id = str(payload.item_id).strip()
+    now_iso = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+
+    updates: list[str] = []
+    params: list[object] = []
+
+    if payload.collection_tag is not None:
+        clean_tag = " ".join(payload.collection_tag.strip().split())[:60]
+        updates.append("collection_tag = ?")
+        params.append(clean_tag)
+    if payload.last_scroll_index is not None:
+        safe_idx = max(0, int(payload.last_scroll_index))
+        updates.append("last_scroll_index = ?")
+        params.append(safe_idx)
+        updates.append("last_opened_at = ?")
+        params.append(now_iso)
+    elif payload.touch_opened:
+        updates.append("last_opened_at = ?")
+        params.append(now_iso)
+
+    if not updates:
+        return {"ok": True, "item_type": norm_type, "item_id": raw_id}
+
+    table = "music_tracks" if norm_type == "music" else "texts"
+    with get_db_connection() as conn:
+        if norm_type == "music" and not raw_id.isdigit():
+            clean_vid = _validate_music_video_id(raw_id)
+            where_sql = "video_id = ?"
+            params.append(clean_vid)
+        else:
+            if not raw_id.isdigit():
+                raise HTTPException(status_code=400, detail="ID inválido.")
+            where_sql = "id = ?"
+            params.append(int(raw_id))
+
+        cur = conn.execute(
+            f"UPDATE {table} SET {', '.join(updates)} WHERE {where_sql}",
+            tuple(params),
+        )
+        conn.commit()
+        if cur.rowcount == 0:
+            raise HTTPException(status_code=404, detail="Item não encontrado na biblioteca.")
+
+    return {
+        "ok": True,
+        "item_type": norm_type,
+        "item_id": raw_id,
+        "collection_tag": payload.collection_tag.strip()[:60] if payload.collection_tag is not None else None,
+        "last_scroll_index": max(0, int(payload.last_scroll_index)) if payload.last_scroll_index is not None else None,
+    }
+
+
+@app.post("/api/library/cleanup")
+def api_cleanup_library(payload: LibraryCleanupRequest):
+    mode = (payload.mode or "").strip().lower()
+    if mode not in ("mastered_100", "stale_30d"):
+        raise HTTPException(
+            status_code=400,
+            detail="Modo de limpeza inválido. Use 'mastered_100' ou 'stale_30d'.",
+        )
+
+    known_words = _load_exact_known_words_from_db()
+    cutoff = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=30)
+
+    matched_text_ids: list[int] = []
+    matched_music_vids: list[str] = []
+    preview_titles: list[str] = []
+
+    with get_db_connection() as conn:
+        text_rows = conn.execute(
+            "SELECT id, title, content, created_at, last_opened_at FROM texts"
+        ).fetchall()
+        music_rows = conn.execute(
+            "SELECT id, video_id, title, lyrics_json, duration, created_at, last_opened_at FROM music_tracks"
+        ).fetchall()
+
+        for r in text_rows:
+            if mode == "mastered_100":
+                metrics = _analyze_text_difficulty_metrics(str(r["content"] or ""), known_words)
+                if int(metrics.get("total_words") or 0) > 0 and float(metrics.get("comprehension_pct") or 0.0) >= 99.95:
+                    matched_text_ids.append(int(r["id"]))
+                    preview_titles.append(str(r["title"] or f"Texto #{r['id']}"))
+            else:
+                ref_ts = _parse_sqlite_ts_utc(str(r["last_opened_at"] or "") or str(r["created_at"] or ""))
+                if ref_ts is not None and ref_ts < cutoff:
+                    matched_text_ids.append(int(r["id"]))
+                    preview_titles.append(str(r["title"] or f"Texto #{r['id']}"))
+
+        for r in music_rows:
+            if mode == "mastered_100":
+                try:
+                    lines = json.loads(r["lyrics_json"] or "[]")
+                    if not isinstance(lines, list):
+                        lines = []
+                except Exception:
+                    lines = []
+                metrics = _compute_music_lyrics_metrics(lines, float(r["duration"] or 0.0), known_words)
+                if int(metrics.get("total_words") or 0) > 0 and float(metrics.get("comprehension_pct") or 0.0) >= 99.95:
+                    matched_music_vids.append(str(r["video_id"]))
+                    preview_titles.append(f"🎵 {r['title'] or r['video_id']}")
+            else:
+                ref_ts = _parse_sqlite_ts_utc(str(r["last_opened_at"] or "") or str(r["created_at"] or ""))
+                if ref_ts is not None and ref_ts < cutoff:
+                    matched_music_vids.append(str(r["video_id"]))
+                    preview_titles.append(f"🎵 {r['title'] or r['video_id']}")
+
+        deleted_files: list[str] = []
+        if not payload.dry_run:
+            for tid in matched_text_ids:
+                _ok, _id, f_list = _delete_text_and_files(conn, tid)
+                deleted_files.extend(f_list)
+            for vid in matched_music_vids:
+                _ok, _vid, f_list = _delete_music_track_and_files(conn, vid)
+                deleted_files.extend(f_list)
+            conn.commit()
+
+    return {
+        "ok": True,
+        "mode": mode,
+        "dry_run": bool(payload.dry_run),
+        "deleted_texts": len(matched_text_ids),
+        "deleted_music": len(matched_music_vids),
+        "total_deleted": len(matched_text_ids) + len(matched_music_vids),
+        "preview_titles": preview_titles[:20],
+        "deleted_files": deleted_files,
+    }
+
+
+def _record_daily_card_activity(created_delta: int = 0, sent_delta: int = 0) -> None:
+    if created_delta <= 0 and sent_delta <= 0:
+        return
+    today_str = datetime.date.today().isoformat()
+    try:
+        with get_db_connection() as conn:
+            conn.execute(
+                """
+                INSERT INTO daily_study_log (study_date, immersion_seconds, cards_mined, cards_sent, updated_at)
+                VALUES (?, 0, ?, ?, CURRENT_TIMESTAMP)
+                ON CONFLICT(study_date) DO UPDATE SET
+                    cards_mined = daily_study_log.cards_mined + excluded.cards_mined,
+                    cards_sent = daily_study_log.cards_sent + excluded.cards_sent,
+                    updated_at = CURRENT_TIMESTAMP
+                """,
+                (today_str, max(0, int(created_delta)), max(0, int(sent_delta))),
+            )
+            conn.commit()
+    except Exception:
+        pass
+
+
+def _build_daily_goals_summary() -> dict:
+    today = datetime.date.today()
+    dates_14 = [(today - datetime.timedelta(days=offset)) for offset in range(13, -1, -1)]
+    start_date_str = dates_14[0].isoformat()
+
+    with get_db_connection() as conn:
+        goal_row = conn.execute(
+            "SELECT daily_cards_goal, daily_minutes_goal FROM user_goals WHERE id = 1"
+        ).fetchone()
+        cards_goal = int(goal_row["daily_cards_goal"]) if goal_row else 10
+        minutes_goal = int(goal_row["daily_minutes_goal"]) if goal_row else 15
+
+        log_rows = conn.execute(
+            """
+            SELECT study_date, immersion_seconds, cards_mined, cards_sent
+            FROM daily_study_log
+            WHERE study_date >= ?
+            """,
+            (start_date_str,),
+        ).fetchall()
+        log_map = {str(r["study_date"]): r for r in log_rows}
+
+        created_rows = conn.execute(
+            """
+            SELECT DATE(created_at, 'localtime') AS d, COUNT(*) AS cnt
+            FROM items
+            WHERE created_at IS NOT NULL AND created_at != ''
+              AND DATE(created_at, 'localtime') >= ?
+            GROUP BY d
+            """,
+            (start_date_str,),
+        ).fetchall()
+        created_map = {str(r["d"]): int(r["cnt"] or 0) for r in created_rows if r["d"]}
+
+        sent_rows = conn.execute(
+            """
+            SELECT DATE(sent_at, 'localtime') AS d, COUNT(*) AS cnt
+            FROM items
+            WHERE synced_anki = 1 AND sent_at IS NOT NULL AND sent_at != ''
+              AND DATE(sent_at, 'localtime') >= ?
+            GROUP BY d
+            """,
+            (start_date_str,),
+        ).fetchall()
+        sent_map = {str(r["d"]): int(r["cnt"] or 0) for r in sent_rows if r["d"]}
+
+    history_14d: list[dict] = []
+    for d_obj in dates_14:
+        d_str = d_obj.isoformat()
+        log_r = log_map.get(d_str)
+        immersion_sec = int(log_r["immersion_seconds"] or 0) if log_r else 0
+        log_created = int(log_r["cards_mined"] or 0) if log_r else 0
+        log_sent = int(log_r["cards_sent"] or 0) if log_r else 0
+
+        cards_created = max(log_created, created_map.get(d_str, 0))
+        cards_sent = max(log_sent, sent_map.get(d_str, 0))
+        cards_count = max(cards_created, cards_sent)
+        immersion_minutes = int(round(immersion_sec / 60.0))
+
+        cards_met = cards_count >= cards_goal
+        minutes_met = immersion_minutes >= minutes_goal
+        goal_met = cards_met and minutes_met
+        any_activity = cards_count > 0 or immersion_sec >= 30
+
+        history_14d.append(
+            {
+                "date": d_str,
+                "label": d_obj.strftime("%d/%m"),
+                "weekday": ["Seg", "Ter", "Qua", "Qui", "Sex", "Sáb", "Dom"][d_obj.weekday()],
+                "cards_count": cards_count,
+                "cards_created": cards_created,
+                "cards_sent": cards_sent,
+                "immersion_seconds": immersion_sec,
+                "immersion_minutes": immersion_minutes,
+                "cards_met": cards_met,
+                "minutes_met": minutes_met,
+                "goal_met": goal_met,
+                "any_activity": any_activity,
+                "is_today": d_obj == today,
+            }
+        )
+
+    # Calculate current consistency streak (days with any study activity or goal met, ending today or yesterday)
+    streak_days = 0
+    for idx in range(len(history_14d) - 1, -1, -1):
+        entry = history_14d[idx]
+        if entry["goal_met"] or entry["any_activity"]:
+            streak_days += 1
+        elif entry["is_today"]:
+            continue
+        else:
+            break
+
+    today_entry = history_14d[-1]
+    return {
+        "daily_cards_goal": cards_goal,
+        "daily_minutes_goal": minutes_goal,
+        "today": today_entry,
+        "streak_days": streak_days,
+        "history_14d": history_14d,
+    }
+
+
+@app.get("/api/goals")
+def api_get_daily_goals():
+    return _build_daily_goals_summary()
+
+
+@app.put("/api/goals")
+@app.post("/api/goals")
+def api_update_daily_goals(payload: DailyGoalsUpdateRequest):
+    with get_db_connection() as conn:
+        conn.execute(
+            """
+            INSERT INTO user_goals (id, daily_cards_goal, daily_minutes_goal, updated_at)
+            VALUES (1, ?, ?, CURRENT_TIMESTAMP)
+            ON CONFLICT(id) DO UPDATE SET
+                daily_cards_goal = excluded.daily_cards_goal,
+                daily_minutes_goal = excluded.daily_minutes_goal,
+                updated_at = CURRENT_TIMESTAMP
+            """,
+            (int(payload.daily_cards_goal), int(payload.daily_minutes_goal)),
+        )
+        conn.commit()
+    return _build_daily_goals_summary()
+
+
+@app.post("/api/goals/heartbeat")
+def api_daily_goals_heartbeat(payload: DailyGoalHeartbeatRequest):
+    today_str = datetime.date.today().isoformat()
+    delta = max(1, min(120, int(payload.seconds)))
+    with get_db_connection() as conn:
+        conn.execute(
+            """
+            INSERT INTO daily_study_log (study_date, immersion_seconds, cards_mined, cards_sent, updated_at)
+            VALUES (?, ?, 0, 0, CURRENT_TIMESTAMP)
+            ON CONFLICT(study_date) DO UPDATE SET
+                immersion_seconds = daily_study_log.immersion_seconds + excluded.immersion_seconds,
+                updated_at = CURRENT_TIMESTAMP
+            """,
+            (today_str, delta),
+        )
+        conn.commit()
+    summary = _build_daily_goals_summary()
+    return {
+        "ok": True,
+        "today": summary["today"],
+        "daily_cards_goal": summary["daily_cards_goal"],
+        "daily_minutes_goal": summary["daily_minutes_goal"],
+        "streak_days": summary["streak_days"],
+    }
+
+
+@app.post("/api/extension/page-scan", response_model=ExtensionPageScanResponse)
+def api_extension_page_scan(payload: ExtensionPageScanRequest):
+    known_words = _load_exact_known_words_from_db()
+    unique_tokens: list[str] = []
+    seen: set[str] = set()
+
+    for raw in (payload.words or [])[:15000]:
+        cleaned = (
+            str(raw or "")
+            .replace("’", "'")
+            .strip()
+            .lower()
+            .strip("'-")
+        )
+        if not cleaned or not re.search(r"[a-zA-Z]", cleaned):
+            continue
+        if cleaned not in seen:
+            seen.add(cleaned)
+            unique_tokens.append(cleaned)
+
+    unknown_words = [w for w in unique_tokens if w not in known_words]
+    total_unique = len(unique_tokens)
+    known_count = total_unique - len(unknown_words)
+    comprehension_pct = (
+        round((known_count / total_unique) * 100.0, 1) if total_unique > 0 else 100.0
+    )
+
+    return {
+        "unknown_words": unknown_words,
+        "known_count": known_count,
+        "total_unique": total_unique,
+        "comprehension_pct": comprehension_pct,
+    }
+
+
+@app.post(
+    "/api/extension/ingest-html",
+    response_model=ExtensionIngestHtmlResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+def api_extension_ingest_html(payload: ExtensionIngestHtmlRequest):
+    raw_text = str(payload.text or "").replace("\r\n", "\n").replace("\r", "\n")
+    paragraphs = [
+        " ".join(block.split()).strip()
+        for block in re.split(r"\n{2,}", raw_text)
+        if block.strip()
+    ]
+    cleaned_text = "\n\n".join(paragraphs).strip()
+    if not cleaned_text:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="O texto extraído da página está vazio.",
+        )
+
+    clean_title = " ".join((payload.title or "").strip().split())[:160]
+    if not clean_title and payload.url:
+        try:
+            parsed = urllib.parse.urlparse(payload.url.strip())
+            clean_title = (parsed.netloc or payload.url.strip())[:120]
+        except Exception:
+            clean_title = payload.url.strip()[:120]
+
+    saved = save_text_record(
+        title=clean_title,
+        source_type="web",
+        content=cleaned_text,
+    )
+    clean_tag = " ".join((payload.collection_tag or "").strip().split())[:60]
+    if clean_tag:
+        with get_db_connection() as conn:
+            conn.execute(
+                "UPDATE texts SET collection_tag = ? WHERE id = ?",
+                (clean_tag, int(saved["id"])),
+            )
+            conn.commit()
+
+    word_count = len(_DIFFICULTY_WORD_RE.findall(cleaned_text))
+    return {
+        "status": "ok",
+        "id": int(saved["id"]),
+        "title": str(saved["title"] or clean_title),
+        "source_type": "web",
+        "collection_tag": clean_tag,
+        "word_count": word_count,
+    }
+
+
+@app.get("/api/extension/status-summary")
+def api_extension_status_summary():
+    goals = _build_daily_goals_summary()
+    today = goals["today"]
+
+    with get_db_connection() as conn:
+        rows = conn.execute(
+            """
+            SELECT id, term, lemma, sentence, translation, definition, ipa
+            FROM items
+            WHERE created_at IS NOT NULL AND created_at != ''
+              AND DATE(created_at, 'localtime') = DATE('now', 'localtime')
+            ORDER BY id DESC
+            LIMIT 3
+            """
+        ).fetchall()
+
+    recent_today_cards = [
+        {
+            "id": int(r["id"]),
+            "word": str(r["term"] or ""),
+            "sentence": str(r["sentence"] or ""),
+            "translation_pt": str(r["translation"] or ""),
+            "definition_en": str(r["definition"] or ""),
+            "ipa": str(r["ipa"] or ""),
+            "false_friend_warning": detect_false_friend(
+                str(r["term"] or ""), str(r["lemma"] or "")
+            )
+            or None,
+        }
+        for r in rows
+    ]
+
+    return {
+        "status": "ok",
+        "daily_cards_done": int(today.get("cards_count") or 0),
+        "daily_cards_goal": int(goals.get("daily_cards_goal") or 10),
+        "daily_minutes_done": int(today.get("immersion_minutes") or 0),
+        "daily_minutes_goal": int(goals.get("daily_minutes_goal") or 15),
+        "streak_days": int(goals.get("streak_days") or 0),
+        "recent_today_cards": recent_today_cards,
+    }
+
+
+@app.get("/api/extension/quick-lookup", response_model=ExtensionQuickLookupResponse)
+async def api_extension_quick_lookup(word: str = Query("")):
+    clean_word = " ".join((word or "").strip().split())
+    if not clean_word:
+        return {
+            "word": "",
+            "lemma": "",
+            "ipa": "",
+            "definition": "",
+            "term_translation": "",
+            "false_friend_warning": None,
+            "audio_url": "",
+        }
+
+    is_multi = len(clean_word.split()) > 1
+    lemma = clean_word if is_multi else await asyncio.to_thread(get_lemma, clean_word)
+    lookup_query = clean_word if is_multi else (lemma or clean_word)
+    false_friend = detect_false_friend(clean_word, lemma) or None
+
+    (ipa, definition), term_pt = await asyncio.gather(
+        fetch_dictionary_info(lookup_query),
+        asyncio.to_thread(translate_to_pt, clean_word),
+    )
+    if (not ipa and not definition) and lookup_query.lower() != clean_word.lower():
+        ipa, definition = await fetch_dictionary_info(clean_word)
+
+    encoded_w = urllib.parse.quote(clean_word)
+    return {
+        "word": clean_word,
+        "lemma": lemma,
+        "ipa": ipa,
+        "definition": definition,
+        "term_translation": term_pt,
+        "false_friend_warning": false_friend,
+        "audio_url": f"/api/tts?text={encoded_w}&voice={DEFAULT_VOICE}",
+    }
+
+
+from collections import OrderedDict as _OrderedDict
+
+_QUICK_LOOKUP_WORD_LRU: _OrderedDict[str, dict] = _OrderedDict()
+_QUICK_LOOKUP_SENTENCE_LRU: _OrderedDict[str, str] = _OrderedDict()
+_QUICK_LOOKUP_LRU_MAX = 512
+
+
+def _lru_get(cache: _OrderedDict, key: str):
+    if key in cache:
+        cache.move_to_end(key)
+        return cache[key]
+    return None
+
+
+def _lru_put(cache: _OrderedDict, key: str, value) -> None:
+    cache[key] = value
+    cache.move_to_end(key)
+    while len(cache) > _QUICK_LOOKUP_LRU_MAX:
+        cache.popitem(last=False)
+
+
+@app.post("/api/extension/quick-lookup", response_model=ExtensionQuickLookupPostResponse)
+async def api_extension_quick_lookup_post(payload: ExtensionQuickLookupPostRequest):
+    raw_word = " ".join((payload.word or "").replace("’", "'").strip().split())[:120]
+    clean_word = re.sub(r"^[^a-zA-Z0-9'-]+|[^a-zA-Z0-9'-]+$", "", raw_word).strip()
+    clean_sentence = " ".join((payload.sentence or "").strip().split())[:1000]
+
+    if not clean_word:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="O campo 'word' é obrigatório.",
+        )
+
+    norm_word = clean_word.lower()
+    known_words = _load_exact_known_words_from_db()
+    is_known = norm_word in known_words
+
+    word_cached = _lru_get(_QUICK_LOOKUP_WORD_LRU, norm_word)
+    sent_key = clean_sentence.lower() if clean_sentence else ""
+    sent_cached = _lru_get(_QUICK_LOOKUP_SENTENCE_LRU, sent_key) if sent_key else ""
+
+    async def _resolve_word_info() -> dict:
+        if word_cached is not None:
+            return word_cached
+        is_multi = len(clean_word.split()) > 1
+        lemma = clean_word if is_multi else await asyncio.to_thread(get_lemma, clean_word)
+        lookup_query = clean_word if is_multi else (lemma or clean_word)
+        (ipa, definition_en), word_pt = await asyncio.gather(
+            fetch_dictionary_info(lookup_query),
+            asyncio.to_thread(translate_to_pt, clean_word),
+        )
+        if (not ipa and not definition_en) and lookup_query.lower() != clean_word.lower():
+            ipa, definition_en = await fetch_dictionary_info(clean_word)
+        false_friend = detect_false_friend(clean_word, lemma) or None
+        info = {
+            "ipa": ipa or "",
+            "definition_en": definition_en or "",
+            "word_translation_pt": word_pt or "",
+            "false_friend_warning": false_friend,
+        }
+        _lru_put(_QUICK_LOOKUP_WORD_LRU, norm_word, info)
+        return info
+
+    async def _resolve_sentence_pt() -> str:
+        if not sent_key:
+            return ""
+        if sent_cached is not None:
+            return sent_cached
+        if sent_key == norm_word and word_cached is not None:
+            return str(word_cached.get("word_translation_pt") or "")
+        tr = await asyncio.to_thread(translate_to_pt, clean_sentence)
+        tr_clean = (tr or "").strip()
+        _lru_put(_QUICK_LOOKUP_SENTENCE_LRU, sent_key, tr_clean)
+        return tr_clean
+
+    word_info, sentence_pt = await asyncio.gather(
+        _resolve_word_info(),
+        _resolve_sentence_pt(),
+    )
+
+    if sent_key == norm_word and not sentence_pt:
+        sentence_pt = str(word_info.get("word_translation_pt") or "")
+
+    return {
+        "word": norm_word,
+        "is_known": is_known,
+        "ipa": str(word_info.get("ipa") or ""),
+        "definition_en": str(word_info.get("definition_en") or ""),
+        "word_translation_pt": str(word_info.get("word_translation_pt") or ""),
+        "sentence_translation_pt": sentence_pt,
+        "false_friend_warning": word_info.get("false_friend_warning") or None,
+    }
 
 
 if STATIC_DIR.exists():
@@ -3572,6 +4881,7 @@ def _extract_exact_bulk_words(
 
 
 @app.post("/api/known-words/bulk", response_model=BulkKnownWordsResponse)
+@app.post("/api/words/known/batch", response_model=BulkKnownWordsResponse)
 def add_known_words_bulk(payload: BulkKnownWordsRequest):
     normalized_words = _extract_exact_bulk_words(words=payload.words, text=payload.text)
 
@@ -3604,6 +4914,7 @@ def add_known_words_bulk(payload: BulkKnownWordsRequest):
 
 
 @app.post("/api/known-words", response_model=KnownWordResponse)
+@app.post("/api/words/known", response_model=KnownWordResponse)
 def add_known_word(payload: KnownWordRequest):
     normalized = _normalize_exact_known_word(payload.word)
     normalized = re.sub(r"^[^a-zA-Z'-]+|[^a-zA-Z'-]+$", "", normalized).strip().lower()
@@ -3643,8 +4954,166 @@ def delete_known_word(word: str):
     return {"word": normalized, "status": "removed"}
 
 
+def _get_app_meta_value(conn: sqlite3.Connection, key: str, default: str = "") -> str:
+    row = conn.execute("SELECT value FROM app_meta WHERE key = ?", (key,)).fetchone()
+    if not row or row["value"] is None:
+        return default
+    return str(row["value"])
+
+
+def _set_app_meta_value(conn: sqlite3.Connection, key: str, value: str) -> None:
+    conn.execute(
+        """
+        INSERT INTO app_meta (key, value) VALUES (?, ?)
+        ON CONFLICT(key) DO UPDATE SET value = excluded.value
+        """,
+        (key, str(value)),
+    )
+
+
+def _get_app_meta_int(conn: sqlite3.Connection, key: str) -> int:
+    raw = _get_app_meta_value(conn, key, "0")
+    try:
+        return max(0, int(raw))
+    except (ValueError, TypeError):
+        return 0
+
+
+def _get_app_meta_dict(conn: sqlite3.Connection, key: str) -> dict:
+    raw = _get_app_meta_value(conn, key, "{}")
+    try:
+        parsed = json.loads(raw)
+        return parsed if isinstance(parsed, dict) else {}
+    except (ValueError, TypeError):
+        return {}
+
+
+@app.delete("/api/cards/sent/clear")
+def clear_sent_cards_history():
+    """Remove only local queue records with synced_anki = 1 ('sent').
+
+    NEVER calls AnkiConnect (deleteNotes), NEVER removes known_vocabulary words,
+    and NEVER decrements historical stats or daily goals.
+    """
+    cutoff_prune = (datetime.date.today() - datetime.timedelta(days=30)).isoformat()
+
+    with get_db_connection() as conn:
+        sent_rows = conn.execute(
+            """
+            SELECT
+                i.id,
+                COALESCE(NULLIF(i.source_type, ''), t.source_type, 'text') AS raw_source,
+                CASE
+                    WHEN i.created_at IS NOT NULL AND i.created_at != ''
+                    THEN DATE(i.created_at, 'localtime')
+                    ELSE ''
+                END AS created_day,
+                CASE
+                    WHEN i.sent_at IS NOT NULL AND i.sent_at != ''
+                    THEN DATE(i.sent_at, 'localtime')
+                    ELSE ''
+                END AS sent_day,
+                CASE
+                    WHEN COALESCE(NULLIF(i.created_at, ''), i.sent_at) IS NOT NULL
+                         AND COALESCE(NULLIF(i.created_at, ''), i.sent_at) != ''
+                    THEN DATE(COALESCE(NULLIF(i.created_at, ''), i.sent_at), 'localtime')
+                    ELSE DATE('now', 'localtime')
+                END AS activity_day
+            FROM items i
+            LEFT JOIN texts t ON t.id = i.text_id
+            WHERE i.synced_anki = 1
+            """
+        ).fetchall()
+
+        cleared_count = len(sent_rows)
+        if cleared_count == 0:
+            return {"status": "ok", "cleared": 0}
+
+        # Preserve daily_study_log totals before removing sent rows so /api/goals
+        # and 14-day consistency history NEVER drop.
+        all_created_by_day = conn.execute(
+            """
+            SELECT DATE(created_at, 'localtime') AS d, COUNT(*) AS cnt
+            FROM items
+            WHERE created_at IS NOT NULL AND created_at != ''
+            GROUP BY d
+            """
+        ).fetchall()
+        for r in all_created_by_day:
+            d_str = str(r["d"] or "").strip()
+            cnt = int(r["cnt"] or 0)
+            if d_str and cnt > 0:
+                conn.execute(
+                    """
+                    INSERT INTO daily_study_log (study_date, immersion_seconds, cards_mined, cards_sent, updated_at)
+                    VALUES (?, 0, ?, 0, CURRENT_TIMESTAMP)
+                    ON CONFLICT(study_date) DO UPDATE SET
+                        cards_mined = MAX(daily_study_log.cards_mined, excluded.cards_mined),
+                        updated_at = CURRENT_TIMESTAMP
+                    """,
+                    (d_str, cnt),
+                )
+
+        all_sent_by_day = conn.execute(
+            """
+            SELECT DATE(sent_at, 'localtime') AS d, COUNT(*) AS cnt
+            FROM items
+            WHERE synced_anki = 1 AND sent_at IS NOT NULL AND sent_at != ''
+            GROUP BY d
+            """
+        ).fetchall()
+        for r in all_sent_by_day:
+            d_str = str(r["d"] or "").strip()
+            cnt = int(r["cnt"] or 0)
+            if d_str and cnt > 0:
+                conn.execute(
+                    """
+                    INSERT INTO daily_study_log (study_date, immersion_seconds, cards_mined, cards_sent, updated_at)
+                    VALUES (?, 0, 0, ?, CURRENT_TIMESTAMP)
+                    ON CONFLICT(study_date) DO UPDATE SET
+                        cards_sent = MAX(daily_study_log.cards_sent, excluded.cards_sent),
+                        updated_at = CURRENT_TIMESTAMP
+                    """,
+                    (d_str, cnt),
+                )
+
+        # Preserve cumulative /api/stats offsets (total_created, total_sent, 7-day mined, by_source)
+        prev_cleared_total = _get_app_meta_int(conn, "cleared_sent_total")
+        prev_by_source = _get_app_meta_dict(conn, "cleared_sent_by_source")
+        prev_by_day = _get_app_meta_dict(conn, "cleared_sent_dates")
+
+        for r in sent_rows:
+            norm_src = normalize_source_type(r["raw_source"])
+            prev_by_source[norm_src] = int(prev_by_source.get(norm_src, 0) or 0) + 1
+            act_day = str(r["activity_day"] or "").strip()
+            if act_day:
+                prev_by_day[act_day] = int(prev_by_day.get(act_day, 0) or 0) + 1
+
+        # Prune date buckets older than 30 days to keep app_meta compact
+        pruned_by_day = {
+            k: int(v)
+            for k, v in prev_by_day.items()
+            if isinstance(k, str) and k >= cutoff_prune and int(v or 0) > 0
+        }
+
+        _set_app_meta_value(conn, "cleared_sent_total", str(prev_cleared_total + cleared_count))
+        _set_app_meta_value(
+            conn, "cleared_sent_by_source", json.dumps(prev_by_source, ensure_ascii=False)
+        )
+        _set_app_meta_value(
+            conn, "cleared_sent_dates", json.dumps(pruned_by_day, ensure_ascii=False)
+        )
+
+        # Delete ONLY local queue items with synced_anki = 1 ('sent')
+        conn.execute("DELETE FROM items WHERE synced_anki = 1")
+        conn.commit()
+
+    return {"status": "ok", "cleared": cleared_count}
+
+
 @app.get("/api/stats", response_model=StatsResponse)
 def get_study_stats():
+    cutoff_7d = (datetime.date.today() - datetime.timedelta(days=6)).isoformat()
     with get_db_connection() as conn:
         totals = conn.execute(
             """
@@ -3673,6 +5142,10 @@ def get_study_stats():
             """
         ).fetchall()
 
+        cleared_total = _get_app_meta_int(conn, "cleared_sent_total")
+        cleared_by_source = _get_app_meta_dict(conn, "cleared_sent_by_source")
+        cleared_by_day = _get_app_meta_dict(conn, "cleared_sent_dates")
+
     by_source = {
         "web": 0,
         "youtube": 0,
@@ -3684,12 +5157,21 @@ def get_study_stats():
     for row in source_rows:
         norm = normalize_source_type(row["raw_source"])
         by_source[norm] = by_source.get(norm, 0) + int(row["cnt"] or 0)
+    for raw_k, raw_v in cleared_by_source.items():
+        norm = normalize_source_type(str(raw_k))
+        by_source[norm] = by_source.get(norm, 0) + int(raw_v or 0)
+
+    cleared_7d = sum(
+        int(cnt or 0)
+        for day_str, cnt in cleared_by_day.items()
+        if isinstance(day_str, str) and day_str >= cutoff_7d
+    )
 
     return {
-        "total_created": int(totals["total_created"] or 0),
-        "total_sent": int(totals["total_sent"] or 0),
+        "total_created": int(totals["total_created"] or 0) + cleared_total,
+        "total_sent": int(totals["total_sent"] or 0) + cleared_total,
         "total_pending": int(totals["total_pending"] or 0),
-        "mined_last_7_days": int(totals["mined_last_7_days"] or 0),
+        "mined_last_7_days": int(totals["mined_last_7_days"] or 0) + cleared_7d,
         "by_source": by_source,
     }
 
@@ -3706,10 +5188,15 @@ def create_manual_text(payload: TextCreate):
 
 @app.get("/api/texts", response_model=list[TextResponse])
 def list_texts():
+    known_words = _load_exact_known_words_from_db()
     with get_db_connection() as conn:
         rows = conn.execute(
             """
             SELECT t.id, t.title, t.source_type, t.content, t.created_at,
+                   COALESCE(t.status, 'active') AS status,
+                   COALESCE(t.collection_tag, '') AS collection_tag,
+                   COALESCE(t.last_opened_at, '') AS last_opened_at,
+                   COALESCE(t.last_scroll_index, 0) AS last_scroll_index,
                    COUNT(i.id) AS mined_count
             FROM texts t
             LEFT JOIN items i ON i.text_id = t.id
@@ -3718,27 +5205,42 @@ def list_texts():
             """
         ).fetchall()
 
-    return [
-        {
-            "id": row["id"],
-            "title": row["title"],
-            "source_type": row["source_type"],
-            "content": row["content"],
-            "created_at": row["created_at"],
-            "mined_count": row["mined_count"],
-            "mined_sentences": [],
-        }
-        for row in rows
-    ]
+    results = []
+    for row in rows:
+        metrics = _analyze_text_difficulty_metrics(str(row["content"] or ""), known_words)
+        results.append(
+            {
+                "id": row["id"],
+                "title": row["title"],
+                "source_type": row["source_type"],
+                "content": row["content"],
+                "created_at": row["created_at"],
+                "mined_count": row["mined_count"],
+                "mined_sentences": [],
+                "status": str(row["status"] or "active"),
+                "collection_tag": str(row["collection_tag"] or ""),
+                "last_opened_at": str(row["last_opened_at"] or ""),
+                "last_scroll_index": int(row["last_scroll_index"] or 0),
+                "comprehension_pct": float(metrics.get("comprehension_pct") or 0.0),
+                "i_plus_1_count": int(metrics.get("i_plus_1_count") or 0),
+                "total_words": int(metrics.get("total_words") or 0),
+            }
+        )
+    return results
 
 
 @app.get("/api/texts/{text_id}", response_model=TextResponse)
 def get_text_detail(text_id: int):
+    now_iso = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
     with get_db_connection() as conn:
         row = conn.execute(
             """
             SELECT id, title, source_type, content, created_at, source_hash,
-                   chapters_json, video_id, segments_json, media_url
+                   chapters_json, video_id, segments_json, media_url,
+                   COALESCE(status, 'active') AS status,
+                   COALESCE(collection_tag, '') AS collection_tag,
+                   COALESCE(last_opened_at, '') AS last_opened_at,
+                   COALESCE(last_scroll_index, 0) AS last_scroll_index
             FROM texts
             WHERE id = ?
             """,
@@ -3746,6 +5248,12 @@ def get_text_detail(text_id: int):
         ).fetchone()
         if not row:
             raise HTTPException(status_code=404, detail="Texto não encontrado.")
+
+        conn.execute(
+            "UPDATE texts SET last_opened_at = ? WHERE id = ?",
+            (now_iso, text_id),
+        )
+        conn.commit()
 
         sentence_rows = conn.execute(
             """
@@ -3756,6 +5264,8 @@ def get_text_detail(text_id: int):
             (text_id,),
         ).fetchall()
 
+    known_words = _load_exact_known_words_from_db()
+    metrics = _analyze_text_difficulty_metrics(str(row["content"] or ""), known_words)
     mined_sentences = [r["sentence"] for r in sentence_rows if r["sentence"]]
     source_hash = (row["source_hash"] or "").strip()
     chapters = parse_chapters_json(row["chapters_json"])
@@ -3776,6 +5286,13 @@ def get_text_detail(text_id: int):
         "video_id": row["video_id"] or "",
         "segments": segments,
         "media_url": row["media_url"] or "",
+        "status": str(row["status"] or "active"),
+        "collection_tag": str(row["collection_tag"] or ""),
+        "last_opened_at": now_iso,
+        "last_scroll_index": int(row["last_scroll_index"] or 0),
+        "comprehension_pct": float(metrics.get("comprehension_pct") or 0.0),
+        "i_plus_1_count": int(metrics.get("i_plus_1_count") or 0),
+        "total_words": int(metrics.get("total_words") or 0),
     }
 
 
@@ -3826,11 +5343,11 @@ def update_text(text_id: int, payload: TextUpdate):
 @app.delete("/api/texts/{text_id}")
 def delete_text(text_id: int):
     with get_db_connection() as conn:
-        cursor = conn.execute("DELETE FROM texts WHERE id = ?", (text_id,))
+        deleted, resolved_id, deleted_files = _delete_text_and_files(conn, text_id)
         conn.commit()
-        if cursor.rowcount == 0:
-            raise HTTPException(status_code=404, detail="Texto não encontrado.")
-    return {"ok": True, "deleted_id": text_id}
+    if not deleted:
+        raise HTTPException(status_code=404, detail="Texto não encontrado.")
+    return {"ok": True, "deleted_id": resolved_id, "deleted_files": deleted_files}
 
 
 # --- Linguistic Lookup & Audio ---
@@ -3925,11 +5442,20 @@ async def preview_item_audio(
 ):
     with get_db_connection() as conn:
         row = conn.execute(
-            "SELECT term, sentence, voice, speech_rate FROM items WHERE id = ?",
+            "SELECT term, sentence, voice, speech_rate, custom_audio_file FROM items WHERE id = ?",
             (item_id,),
         ).fetchone()
     if not row:
         raise HTTPException(status_code=404, detail="Item não encontrado.")
+
+    custom_audio_name = str(row["custom_audio_file"] or "").strip()
+    if custom_audio_name and _MUSIC_CLIP_FILE_RE.fullmatch(custom_audio_name):
+        try:
+            clip_path = _safe_resolve_under_dir(get_music_cache_dir(), custom_audio_name)
+            if clip_path.exists() and clip_path.stat().st_size > 0:
+                return FileResponse(str(clip_path), media_type="audio/mpeg")
+        except Exception:
+            pass
 
     selected_voice = normalize_voice(voice or row["voice"])
     selected_rate = normalize_speech_rate(rate or row["speech_rate"])
@@ -3949,7 +5475,7 @@ def list_items():
             """
             SELECT id, text_id, term, lemma, sentence, translation, ipa, definition,
                    examples_json, voice, speech_rate, source_type, card_mode, created_at,
-                   synced_anki, target_deck, sent_at
+                   synced_anki, target_deck, sent_at, custom_audio_file
             FROM items
             ORDER BY id DESC
             """
@@ -3992,14 +5518,18 @@ async def create_item(payload: ItemCreate):
                 resolved_source = text_row["source_type"]
         source_type = normalize_source_type(resolved_source)
 
+        custom_audio_file = os.path.basename((payload.custom_audio_file or "").strip())
+        if custom_audio_file and not _MUSIC_CLIP_FILE_RE.fullmatch(custom_audio_file):
+            custom_audio_file = ""
+
         cursor = conn.execute(
             """
             INSERT INTO items (
                 text_id, term, lemma, sentence, translation, ipa, definition,
                 examples_json, voice, speech_rate, source_type, card_mode, created_at,
-                synced_anki, target_deck
+                synced_anki, target_deck, custom_audio_file
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, 0, '')
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, 0, '', ?)
             """,
             (
                 payload.text_id,
@@ -4014,6 +5544,7 @@ async def create_item(payload: ItemCreate):
                 speech_rate,
                 source_type,
                 card_mode,
+                custom_audio_file,
             ),
         )
         conn.commit()
@@ -4021,12 +5552,14 @@ async def create_item(payload: ItemCreate):
             """
             SELECT id, text_id, term, lemma, sentence, translation, ipa, definition,
                    examples_json, voice, speech_rate, source_type, card_mode, created_at,
-                   synced_anki, target_deck, sent_at
+                   synced_anki, target_deck, sent_at, custom_audio_file
             FROM items
             WHERE id = ?
             """,
             (cursor.lastrowid,),
         ).fetchone()
+
+    _record_daily_card_activity(created_delta=1)
 
     dup = await asyncio.to_thread(
         check_anki_duplicate_sync, term, payload.deck_name, lemma
@@ -4423,6 +5956,8 @@ async def extension_capture(payload: ExtensionCaptureRequest):
         conn.commit()
         item_id = int(cursor.lastrowid)
 
+    _record_daily_card_activity(created_delta=1)
+
     # c) Optionally synthesize neural audio & send directly to AnkiConnect
     sent_to_anki = False
     anki_model: Optional[str] = None
@@ -4458,6 +5993,7 @@ async def extension_capture(payload: ExtensionCaptureRequest):
         "anki_model": anki_model,
         "anki_note_id": anki_note_id,
         "warning": warning,
+        "false_friend_warning": detect_false_friend(clean_term, lemma) or None,
     }
 
 

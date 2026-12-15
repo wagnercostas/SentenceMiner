@@ -207,7 +207,7 @@
     html,
     body {
       max-width: 100vw;
-      overflow-x: hidden;
+      overflow-x: clip;
     }
 
     body {
@@ -1219,10 +1219,11 @@
     /* Right Sidebar */
     .sidebar {
       position: sticky;
-      top: 76px;
-      max-height: calc(100vh - 92px);
+      top: var(--sticky-top, 16px);
+      max-height: calc(100vh - var(--sticky-top, 16px) - 16px);
       overflow-y: auto;
       overflow-x: hidden;
+      align-self: start;
       display: flex;
       flex-direction: column;
       gap: 16px;
@@ -2754,7 +2755,7 @@
       to { opacity: 1; transform: translateY(0); }
     }
 
-    @media (max-width: 1024px) {
+    @media (max-width: 960px) {
       .layout {
         grid-template-columns: 1fr;
       }
@@ -2762,6 +2763,7 @@
       .sidebar {
         position: static;
         max-height: none;
+        overflow-y: visible;
       }
     }
 
@@ -3726,6 +3728,806 @@
       color: var(--text-muted);
       font-weight: 500;
     }
+
+    /* --- YouTube Music Study Workspace --- */
+    .header-feature-btn.music-active {
+      background: #df7337 !important;
+      color: #ffffff !important;
+      border-color: #c85f25 !important;
+    }
+
+    #text-study-workspace,
+    #music-study-workspace {
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+      min-width: 0;
+      max-width: 100%;
+    }
+
+    .music-library-strip {
+      display: flex;
+      gap: 10px;
+      overflow-x: auto;
+      padding: 4px 2px 8px;
+      max-width: 100%;
+    }
+
+    .music-lib-card {
+      flex: 0 0 230px;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 8px 10px;
+      border-radius: 10px;
+      background: var(--surface-subtle);
+      border: 1px solid var(--border);
+      cursor: pointer;
+      position: relative;
+      transition: all 0.14s ease;
+      min-width: 0;
+    }
+
+    .music-lib-card:hover {
+      border-color: #df7337;
+    }
+
+    .music-lib-card.active {
+      border-color: #df7337;
+      background: rgba(223, 115, 55, 0.1);
+      box-shadow: 0 2px 8px rgba(223, 115, 55, 0.18);
+    }
+
+    .music-lib-thumb {
+      width: 46px;
+      height: 46px;
+      border-radius: 7px;
+      object-fit: cover;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      flex-shrink: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 20px;
+    }
+
+    .music-lib-meta {
+      min-width: 0;
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+
+    .music-lib-title {
+      font-size: 12.5px;
+      font-weight: 700;
+      color: var(--text);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .music-lib-sub {
+      font-size: 11px;
+      color: var(--text-muted);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .music-lib-badge {
+      font-size: 10.5px;
+      font-weight: 700;
+      color: var(--primary-ink);
+      background: var(--primary-soft);
+      border: 1px solid var(--primary-border);
+      border-radius: 999px;
+      padding: 1px 6px;
+      width: fit-content;
+      max-width: 100%;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .music-lib-del {
+      position: absolute;
+      top: 4px;
+      right: 4px;
+      width: 20px;
+      height: 20px;
+      border-radius: 50%;
+      border: none;
+      background: transparent;
+      color: var(--text-muted);
+      font-size: 13px;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .music-lib-del:hover {
+      background: var(--danger-soft);
+      color: var(--danger);
+    }
+
+    .music-player-header {
+      display: flex;
+      gap: 14px;
+      align-items: center;
+      flex-wrap: wrap;
+    }
+
+    .music-cover-art {
+      width: 88px;
+      height: 88px;
+      border-radius: 12px;
+      object-fit: cover;
+      background: var(--surface-subtle);
+      border: 1px solid var(--border);
+      flex-shrink: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 34px;
+    }
+
+    .music-track-info {
+      flex: 1 1 220px;
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .music-track-title {
+      margin: 0;
+      font-size: 17px;
+      font-weight: 800;
+      color: var(--text);
+      line-height: 1.25;
+      overflow-wrap: anywhere;
+    }
+
+    .music-track-sub {
+      font-size: 13px;
+      color: var(--text-muted);
+      overflow-wrap: anywhere;
+    }
+
+    .music-thermo-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+      margin-top: 2px;
+    }
+
+    .music-controls-bar {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      margin-top: 12px;
+      padding: 12px;
+      border-radius: 10px;
+      background: var(--surface-subtle);
+      border: 1px solid var(--border);
+    }
+
+    .music-seek-row {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+
+    .music-seek-slider {
+      flex: 1 1 180px;
+      min-width: 120px;
+      accent-color: #df7337;
+      cursor: pointer;
+    }
+
+    .music-time-label {
+      font-size: 11.5px;
+      font-variant-numeric: tabular-nums;
+      color: var(--text-muted);
+      white-space: nowrap;
+    }
+
+    .music-modes-row {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+
+    .music-mode-btn {
+      background: var(--surface);
+      color: var(--text-body);
+      border: 1px solid var(--border-strong);
+      border-radius: 8px;
+      padding: 5px 10px;
+      font-size: 12px;
+      font-weight: 700;
+      cursor: pointer;
+      transition: all 0.12s ease;
+    }
+
+    .music-mode-btn:hover {
+      border-color: #df7337;
+    }
+
+    .music-mode-btn.active {
+      background: #df7337;
+      color: #ffffff;
+      border-color: #c85f25;
+    }
+
+    .music-lyrics-box {
+      margin-top: 14px;
+      max-height: 54vh;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      padding-right: 4px;
+      user-select: text;
+      -webkit-user-select: text;
+    }
+
+    .music-verse {
+      padding: 9px 12px;
+      border-radius: 9px;
+      border: 1px solid transparent;
+      background: var(--surface-subtle);
+      color: var(--text);
+      font-size: 15px;
+      line-height: 1.65;
+      cursor: pointer;
+      transition: background 0.14s ease, border-color 0.14s ease, filter 0.18s ease;
+      display: flex;
+      align-items: baseline;
+      gap: 10px;
+    }
+
+    .music-verse:hover {
+      border-color: var(--border-strong);
+      background: var(--highlight-hover);
+    }
+
+    .music-verse.is-iplus1 {
+      border-left: 3px solid #df7337;
+    }
+
+    .music-verse.active {
+      background: rgba(223, 115, 55, 0.16);
+      border-color: #df7337;
+      font-weight: 600;
+    }
+
+    .music-verse-time {
+      font-size: 11px;
+      font-variant-numeric: tabular-nums;
+      color: var(--text-muted);
+      flex-shrink: 0;
+      user-select: none;
+    }
+
+    .music-verse-text {
+      flex: 1;
+      min-width: 0;
+      overflow-wrap: anywhere;
+    }
+
+    .music-lyrics-box.blind-mode .music-verse-text {
+      filter: blur(7px);
+      opacity: 0.35;
+      user-select: none;
+    }
+
+    .music-lyrics-box.blind-mode .music-verse:hover .music-verse-text {
+      filter: blur(4px);
+    }
+
+    .music-gap-input {
+      display: inline-block;
+      width: 96px;
+      padding: 1px 6px;
+      margin: 0 2px;
+      border: 1.5px solid #df7337;
+      border-radius: 5px;
+      background: var(--surface);
+      color: var(--text);
+      font: inherit;
+      font-size: 13.5px;
+      font-weight: 700;
+      text-align: center;
+    }
+
+    .music-gap-input:focus {
+      outline: none;
+      box-shadow: 0 0 0 3px rgba(223, 115, 55, 0.22);
+    }
+
+    .music-gap-input.correct {
+      border-color: #22c55e;
+      background: var(--known-word-bg);
+      color: var(--success);
+    }
+
+    .music-gap-input.wrong {
+      border-color: #ef4444;
+      background: var(--danger-soft);
+      color: var(--danger);
+    }
+
+    .stage-music-clip-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+      padding: 7px 10px;
+      border-radius: 8px;
+      background: rgba(223, 115, 55, 0.12);
+      border: 1px solid rgba(223, 115, 55, 0.45);
+      font-size: 11.5px;
+      color: var(--text);
+    }
+
+    .stage-slang-bar {
+      font-size: 11.5px;
+      color: var(--text-body);
+      background: var(--warning-soft);
+      border: 1px solid var(--warning-border);
+      border-radius: 8px;
+      padding: 6px 9px;
+      line-height: 1.4;
+    }
+
+    .source-tag.music {
+      background: rgba(223, 115, 55, 0.18);
+      color: #c25e26;
+    }
+
+    [data-theme="dark"] .source-tag.music {
+      background: rgba(223, 115, 55, 0.25);
+      color: #fdba74;
+    }
+
+    /* Anti-Spoiler Challenge Lock in Bancada */
+    .stage-challenge-lock {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      text-align: center;
+      gap: 10px;
+      padding: 20px 14px;
+      border-radius: 10px;
+      background: var(--surface-alt);
+      border: 1.5px dashed rgba(223, 115, 55, 0.55);
+      color: var(--text);
+    }
+
+    .stage-challenge-lock-icon {
+      font-size: 26px;
+      line-height: 1;
+    }
+
+    .stage-challenge-lock-title {
+      font-size: 13.5px;
+      font-weight: 800;
+      color: var(--text);
+    }
+
+    .stage-challenge-lock-desc {
+      font-size: 12px;
+      color: var(--text-muted);
+      line-height: 1.45;
+      max-width: 340px;
+    }
+
+    .stage-challenge-lock-actions {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      flex-wrap: wrap;
+      margin-top: 4px;
+    }
+
+    /* Library Management Toolbar & Collection Banner */
+    .library-toolbar {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      margin-bottom: 10px;
+      padding: 10px 12px;
+      border-radius: 10px;
+      background: var(--surface-alt);
+      border: 1px solid var(--border);
+    }
+
+    .library-filter-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .library-pills-group {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      flex-wrap: wrap;
+    }
+
+    .library-filter-pill {
+      padding: 4px 9px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text-muted);
+      font-size: 11.5px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 0.15s ease;
+    }
+
+    .library-filter-pill:hover {
+      border-color: #df7337;
+      color: var(--text);
+    }
+
+    .library-filter-pill.active {
+      background: rgba(223, 115, 55, 0.16);
+      border-color: #df7337;
+      color: #c25e26;
+    }
+
+    [data-theme="dark"] .library-filter-pill.active {
+      background: rgba(223, 115, 55, 0.25);
+      color: #fdba74;
+    }
+
+    .library-controls-inline {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+
+    .library-select {
+      padding: 4px 8px;
+      border-radius: 7px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text);
+      font-size: 11.5px;
+      font-weight: 600;
+      max-width: 210px;
+    }
+
+    .library-collection-banner {
+      display: none;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+      padding: 8px 12px;
+      margin-bottom: 10px;
+      border-radius: 9px;
+      background: rgba(223, 115, 55, 0.12);
+      border: 1px solid rgba(223, 115, 55, 0.42);
+      font-size: 12px;
+      color: var(--text);
+    }
+
+    .library-item-actions {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      flex-shrink: 0;
+      flex-wrap: wrap;
+    }
+
+    .library-icon-btn {
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text-muted);
+      border-radius: 6px;
+      padding: 4px 7px;
+      font-size: 11.5px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 0.14s ease;
+    }
+
+    .library-icon-btn:hover {
+      border-color: var(--primary);
+      color: var(--text);
+      background: var(--surface-alt);
+    }
+
+    .library-icon-btn.danger:hover {
+      border-color: var(--danger);
+      color: var(--danger);
+      background: var(--danger-soft);
+    }
+
+    .library-tag-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 3px;
+      padding: 1px 7px;
+      border-radius: 999px;
+      background: var(--primary-soft);
+      color: var(--primary);
+      font-size: 10.5px;
+      font-weight: 700;
+    }
+
+    .library-progress-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 3px;
+      padding: 1px 7px;
+      border-radius: 999px;
+      background: rgba(223, 115, 55, 0.14);
+      color: #c25e26;
+      font-size: 10.5px;
+      font-weight: 700;
+    }
+
+    [data-theme="dark"] .library-progress-pill {
+      color: #fdba74;
+    }
+
+    /* Reader Continuity Resume Banner */
+    .reader-resume-banner {
+      display: none;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 8px 12px;
+      margin-bottom: 10px;
+      border-radius: 9px;
+      background: rgba(223, 115, 55, 0.14);
+      border: 1px solid rgba(223, 115, 55, 0.5);
+      color: var(--text);
+      font-size: 12.5px;
+    }
+
+    .reader-resume-btn {
+      border: none;
+      background: #df7337;
+      color: #ffffff;
+      font-weight: 700;
+      font-size: 12px;
+      padding: 5px 12px;
+      border-radius: 999px;
+      cursor: pointer;
+      transition: filter 0.15s ease;
+    }
+
+    .reader-resume-btn:hover {
+      filter: brightness(1.06);
+    }
+
+    .sentence.resume-highlight {
+      background: rgba(223, 115, 55, 0.28) !important;
+      outline: 2px solid #df7337;
+      border-radius: 4px;
+      transition: background 0.6s ease;
+    }
+
+    /* Focus / Cinema Mode */
+    body.focus-mode header,
+    body.focus-mode #ingest-card {
+      display: none !important;
+    }
+
+    body.focus-mode .layout {
+      grid-template-columns: minmax(0, 1fr);
+      max-width: 920px;
+      padding-top: 16px;
+      padding-bottom: 84px;
+    }
+
+    body.focus-mode .sidebar {
+      display: none;
+    }
+
+    body.focus-mode.focus-drawer-open .sidebar {
+      display: flex;
+      position: fixed;
+      top: 12px;
+      right: 12px;
+      bottom: 12px;
+      width: min(460px, 94vw);
+      max-height: calc(100vh - 24px);
+      overflow-y: auto;
+      z-index: 1250;
+      background: var(--bg);
+      padding: 12px;
+      border-radius: 14px;
+      border: 1.5px solid var(--border);
+      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.35);
+    }
+
+    .focus-drawer-close-bar {
+      display: none;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding-bottom: 8px;
+      margin-bottom: 4px;
+      border-bottom: 1px solid var(--border);
+      font-size: 12px;
+      font-weight: 700;
+      color: var(--text);
+    }
+
+    body.focus-mode.focus-drawer-open .focus-drawer-close-bar {
+      display: flex;
+    }
+
+    .focus-drawer-backdrop {
+      display: none;
+      position: fixed;
+      inset: 0;
+      background: rgba(15, 23, 42, 0.42);
+      z-index: 1200;
+    }
+
+    body.focus-mode.focus-drawer-open .focus-drawer-backdrop {
+      display: block;
+    }
+
+    .focus-floating-bar {
+      display: none;
+      position: fixed;
+      right: 20px;
+      bottom: 20px;
+      z-index: 1150;
+      align-items: center;
+      gap: 8px;
+      padding: 8px 12px;
+      border-radius: 999px;
+      background: var(--surface);
+      border: 1.5px solid #df7337;
+      box-shadow: 0 12px 32px rgba(15, 23, 42, 0.24);
+    }
+
+    body.focus-mode .focus-floating-bar {
+      display: flex;
+    }
+
+    .focus-float-btn {
+      border: 1px solid var(--border);
+      background: var(--surface-alt);
+      color: var(--text);
+      font-size: 12px;
+      font-weight: 700;
+      padding: 6px 12px;
+      border-radius: 999px;
+      cursor: pointer;
+    }
+
+    .focus-float-btn.primary {
+      background: #df7337;
+      border-color: #df7337;
+      color: #ffffff;
+    }
+
+    /* Daily Goals Pill & Modal */
+    .stat-pill.goal-pill-btn {
+      background: var(--surface);
+      border: 1px solid rgba(223, 115, 55, 0.55);
+      color: var(--text);
+      cursor: pointer;
+      padding: 5px 11px;
+      font-size: 12.5px;
+      font-weight: 600;
+      border-radius: 999px;
+      transition: all 0.15s ease;
+    }
+
+    .stat-pill.goal-pill-btn:hover {
+      background: rgba(223, 115, 55, 0.12);
+      border-color: #df7337;
+    }
+
+    .stat-pill.goal-pill-btn.goal-met {
+      background: rgba(34, 197, 94, 0.14);
+      border-color: #22c55e;
+      color: var(--success);
+    }
+
+    .goals-progress-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 12px;
+      margin-bottom: 14px;
+    }
+
+    .goals-metric-card {
+      padding: 12px;
+      border-radius: 10px;
+      background: var(--surface-alt);
+      border: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .goals-bar-track {
+      height: 8px;
+      border-radius: 999px;
+      background: var(--border);
+      overflow: hidden;
+    }
+
+    .goals-bar-fill {
+      height: 100%;
+      border-radius: 999px;
+      background: #df7337;
+      transition: width 0.25s ease;
+    }
+
+    .goals-bar-fill.done {
+      background: #22c55e;
+    }
+
+    .goals-calendar-grid {
+      display: grid;
+      grid-template-columns: repeat(7, minmax(0, 1fr));
+      gap: 6px;
+      margin-top: 8px;
+    }
+
+    .goals-day-cell {
+      padding: 7px 4px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--surface-alt);
+      text-align: center;
+      font-size: 11px;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+
+    .goals-day-cell.partial {
+      background: rgba(223, 115, 55, 0.16);
+      border-color: rgba(223, 115, 55, 0.55);
+    }
+
+    .goals-day-cell.met {
+      background: rgba(34, 197, 94, 0.18);
+      border-color: #22c55e;
+    }
+
+    .goals-day-cell.today {
+      box-shadow: 0 0 0 2px #df7337;
+    }
+
+    .cleanup-option-card {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 12px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: var(--surface-alt);
+      margin-bottom: 10px;
+    }
   </style>
 </head>
 <body>
@@ -3773,6 +4575,14 @@
         🎧 Modo Ditado
       </button>
       <button
+        id="toggle-music-workspace-btn"
+        type="button"
+        class="stat-pill vocab-pill-btn header-feature-btn"
+        title="Estudar inglês com músicas do YouTube / YouTube Music, letra sincronizada (.lrc), loop A-B, lacunas e recorte de áudio original para o Anki"
+      >
+        🎵 Músicas
+      </button>
+      <button
         id="open-vocab-modal-btn"
         type="button"
         class="stat-pill vocab-pill-btn"
@@ -3797,6 +4607,14 @@
       >
         ⚙️ Rodar em segundo plano / Iniciar com Windows
       </button>
+      <button
+        id="daily-goals-pill"
+        type="button"
+        class="stat-pill goal-pill-btn"
+        title="Ver metas diárias personalizáveis e histórico de consistência dos últimos 14 dias"
+      >
+        🎯 Hoje: <strong id="goal-cards-today">0</strong>/<span id="goal-cards-target">10</span> cards · <strong id="goal-mins-today">0</strong>/<span id="goal-mins-target">15</span> min
+      </button>
       <span class="stat-pill metric-7d" id="mined-7d-pill" title="Cards minerados nos últimos 7 dias">
         Minerados (7d): <strong id="mined-7d-count">0</strong>
       </span>
@@ -3816,6 +4634,7 @@
 
   <main class="layout">
     <section>
+      <div id="text-study-workspace">
       <div id="ingest-card" class="card input-card">
         <div id="ingest-collapsed-bar" class="ingest-collapsed-bar">
           <div class="ingest-collapsed-info">
@@ -3967,6 +4786,38 @@
 
         <!-- Tab 5: Library -->
         <div class="tab-panel" data-input-panel="library">
+          <div class="library-toolbar" aria-label="Filtros e organização da biblioteca">
+            <div class="library-filter-row">
+              <div id="library-type-filters" class="library-pills-group" role="group" aria-label="Filtrar por tipo">
+                <button type="button" class="library-filter-pill active" data-lib-type="all">Todos</button>
+                <button type="button" class="library-filter-pill" data-lib-type="subtitle">Legenda</button>
+                <button type="button" class="library-filter-pill" data-lib-type="web">Artigo Web</button>
+                <button type="button" class="library-filter-pill" data-lib-type="manual">Texto Colado</button>
+                <button type="button" class="library-filter-pill" data-lib-type="music">🎵 Música</button>
+              </div>
+              <button id="library-cleanup-btn" type="button" class="btn-secondary btn-xs" title="Excluir em lote itens 100% compreendidos ou não abertos há mais de 30 dias">
+                🧹 Limpeza Rápida
+              </button>
+            </div>
+            <div class="library-filter-row">
+              <div id="library-status-filters" class="library-pills-group" role="group" aria-label="Filtrar por status">
+                <button type="button" class="library-filter-pill active" data-lib-status="active">Ativos</button>
+                <button type="button" class="library-filter-pill" data-lib-status="in_progress">Em andamento</button>
+                <button type="button" class="library-filter-pill" data-lib-status="not_started">Não iniciados</button>
+                <button type="button" class="library-filter-pill" data-lib-status="archived">Arquivados</button>
+              </div>
+              <div class="library-controls-inline">
+                <select id="library-collection-filter" class="library-select" aria-label="Filtrar por série ou coleção">
+                  <option value="">📁 Todas as coleções</option>
+                </select>
+                <select id="library-sort-select" class="library-select" aria-label="Ordenação da biblioteca">
+                  <option value="recent">Mais recentes</option>
+                  <option value="iplus1">Maior densidade i+1 (Mais aprendizado hoje)</option>
+                </select>
+              </div>
+            </div>
+          </div>
+          <div id="library-collection-banner" class="library-collection-banner"></div>
           <div id="library-list" class="library-list">
             <div class="empty-items">Nenhum texto salvo na biblioteca ainda.</div>
           </div>
@@ -4003,6 +4854,14 @@
             </button>
             <button id="edit-base-text-btn" type="button" class="btn-secondary btn-xs" style="display: none;">
               ✏️ Editar texto base
+            </button>
+            <button
+              id="reader-focus-mode-btn"
+              type="button"
+              class="btn-secondary btn-xs"
+              title="Ativar Modo Foco / Cinema (atalho: tecla F)"
+            >
+              🎬 Modo Foco
             </button>
           </div>
         </div>
@@ -4129,15 +4988,134 @@
           <strong>Botão direito</strong> ou <strong>Alt + Clique</strong> marca <em>"Já conheço"</em>.
           <strong>Shift + Clique</strong> (ou <strong>▶ / ↻ Loop</strong> ao passar o mouse) pula/repete o áudio na frase exata.
         </div>
+        <div id="reader-resume-banner" class="reader-resume-banner">
+          <span id="reader-resume-text">Progresso salvo encontrado neste texto.</span>
+          <div style="display: flex; align-items: center; gap: 6px;">
+            <button id="reader-resume-btn" type="button" class="reader-resume-btn">
+              📍 Continuar de onde parei
+            </button>
+            <button id="reader-resume-dismiss-btn" type="button" class="btn-secondary btn-xs" title="Fechar aviso">
+              ×
+            </button>
+          </div>
+        </div>
         <div id="reader" class="reader-container">
           <div class="reader-empty">
             Cole um texto, importe uma URL/YouTube/legenda ou abra um texto da <strong>Biblioteca</strong> para começar a minerar.
           </div>
         </div>
       </div>
+      </div>
+
+      <div id="music-study-workspace" style="display: none;">
+        <div class="card">
+          <div class="section-header" style="margin-bottom: 10px;">
+            <h2 class="section-title">🎵 Estudo com Músicas (YouTube / YouTube Music)</h2>
+            <button id="music-back-to-reader-btn" type="button" class="btn-secondary btn-xs">
+              ← Voltar ao Leitor de Textos
+            </button>
+          </div>
+          <div class="inline-form">
+            <input
+              id="music-url-input"
+              type="url"
+              class="text-input"
+              placeholder="Cole o link da música no YouTube ou YouTube Music e pressione Enter..."
+            />
+            <button id="music-import-btn" type="button" class="bt-primary-cta" style="white-space: nowrap;">
+              🎵 Importar Música
+            </button>
+          </div>
+          <div id="music-import-status" class="helper-text" style="margin-top: 6px;">
+            Baixa áudio local, capa, álbum, metadados e letra sincronizada (.lrc) automaticamente.
+          </div>
+          <div id="music-library-strip" class="music-library-strip" style="margin-top: 10px;">
+            <div class="empty-items" style="width: 100%; padding: 12px;">
+              Nenhuma música importada ainda. Cole um link do YouTube acima para começar!
+            </div>
+          </div>
+        </div>
+
+        <div id="music-player-card" class="card" style="display: none;">
+          <div class="music-player-header">
+            <div id="music-cover-host" class="music-cover-art">🎵</div>
+            <div class="music-track-info">
+              <h3 id="music-track-title" class="music-track-title">—</h3>
+              <div id="music-track-sub" class="music-track-sub">—</div>
+              <div id="music-thermo-row" class="music-thermo-row"></div>
+            </div>
+          </div>
+
+          <audio id="music-audio-el" preload="metadata" style="display: none;"></audio>
+
+          <div class="music-controls-bar">
+            <div class="music-seek-row">
+              <button id="music-play-btn" type="button" class="bt-primary-cta" style="padding: 6px 14px;">
+                ▶ Tocar
+              </button>
+              <span id="music-time-cur" class="music-time-label">00:00</span>
+              <input
+                id="music-seek-slider"
+                type="range"
+                min="0"
+                max="100"
+                step="0.1"
+                value="0"
+                class="music-seek-slider"
+                aria-label="Progresso da música"
+              />
+              <span id="music-time-dur" class="music-time-label">00:00</span>
+              <select id="music-speed-select" class="card-audio-select" aria-label="Velocidade da música">
+                <option value="0.75">🐢 0.75x</option>
+                <option value="0.85">0.85x</option>
+                <option value="1" selected>▶️ 1.0x</option>
+              </select>
+            </div>
+            <div class="music-modes-row">
+              <button id="music-blind-btn" type="button" class="music-mode-btn" aria-pressed="false">
+                👁️ Escuta Cega (Ocultar Letra)
+              </button>
+              <button id="music-loop-btn" type="button" class="music-mode-btn" aria-pressed="false">
+                🔁 Loop no Verso Ativo (A-B)
+              </button>
+              <button id="music-gapfill-btn" type="button" class="music-mode-btn" aria-pressed="false">
+                🧩 Modo Lacuna (Gap-Fill)
+              </button>
+              <label
+                id="music-gap-autopause-wrap"
+                style="display: none; align-items: center; gap: 5px; font-size: 11.5px; color: var(--text-muted); cursor: pointer;"
+              >
+                <input id="music-gap-autopause-chk" type="checkbox" checked />
+                Pausar automaticamente no verso
+              </label>
+              <button
+                id="music-focus-mode-btn"
+                type="button"
+                class="music-mode-btn"
+                aria-pressed="false"
+                title="Expandir letra em tela limpa centralizada (atalho: tecla F)"
+              >
+                🎬 Modo Foco
+              </button>
+            </div>
+          </div>
+
+          <div class="hint-bar" style="margin-top: 12px; margin-bottom: 0;">
+            <strong>Clique em qualquer verso</strong> para pular o áudio e enviar direto à <strong>Bancada de Captura</strong> com recorte do áudio original da música (tag <code>source::music</code>). <strong>Alt + Clique</strong> em uma palavra marca como conhecida.
+          </div>
+
+          <div id="music-lyrics-box" class="music-lyrics-box"></div>
+        </div>
+      </div>
     </section>
 
     <aside class="sidebar">
+      <div id="focus-drawer-close-bar" class="focus-drawer-close-bar">
+        <span>⚡ Gaveta Rápida · Bancada &amp; Fila</span>
+        <button id="focus-drawer-close-btn" type="button" class="btn-secondary btn-xs">
+          ✕ Recolher
+        </button>
+      </div>
       <div id="staging-workbench" class="staging-card" aria-label="Bancada de Captura">
         <div class="staging-header">
           <div class="staging-title-row">
@@ -4180,9 +5158,20 @@
       <div class="queue-card">
         <div class="section-header" style="margin-bottom: 0;">
           <h2 class="section-title">Fila de Estudo</h2>
-          <button id="refresh-btn" class="btn-secondary" type="button" style="padding: 5px 10px; font-size: 12px;">
-            Atualizar
-          </button>
+          <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap;">
+            <button
+              id="clear-sent-btn"
+              class="btn-secondary"
+              type="button"
+              style="display: none; padding: 5px 10px; font-size: 12px;"
+              title="Limpar apenas o histórico visual de enviados desta tela"
+            >
+              🧹 Limpar Histórico
+            </button>
+            <button id="refresh-btn" class="btn-secondary" type="button" style="padding: 5px 10px; font-size: 12px;">
+              Atualizar
+            </button>
+          </div>
         </div>
 
         <div class="controls-grid">
@@ -4649,6 +5638,136 @@
     </div>
   </div>
 
+  <div id="focus-drawer-backdrop" class="focus-drawer-backdrop"></div>
+  <div id="focus-floating-bar" class="focus-floating-bar" role="region" aria-label="Controles do Modo Foco">
+    <button id="focus-open-drawer-btn" type="button" class="focus-float-btn primary">
+      ⚡ Abrir Bancada
+    </button>
+    <button id="focus-exit-btn" type="button" class="focus-float-btn">
+      ✕ Sair do Modo Foco (F)
+    </button>
+  </div>
+
+  <!-- Quick Library Cleanup Modal -->
+  <div id="library-cleanup-modal" class="modal-overlay" style="display: none;" role="dialog" aria-modal="true" aria-label="Limpeza Rápida da Biblioteca">
+    <div class="modal-dialog" style="max-width: 540px;">
+      <div class="modal-header">
+        <div>
+          <h2>🧹 Limpeza Rápida da Biblioteca</h2>
+          <p>Remova itens concluídos e arquivos de cache antigos em lote com segurança.</p>
+        </div>
+        <button id="close-cleanup-modal-btn" type="button" class="btn-secondary btn-xs">✕ Fechar</button>
+      </div>
+      <div class="modal-body">
+        <div class="cleanup-option-card">
+          <div>
+            <div style="font-weight: 700; font-size: 13px;">🏆 Itens com 100% de compreensão lexical</div>
+            <div id="cleanup-mastered-desc" style="font-size: 11.5px; color: var(--text-muted); margin-top: 2px;">Calculando...</div>
+          </div>
+          <button id="cleanup-run-mastered-btn" type="button" class="btn-secondary btn-xs" style="white-space: nowrap;">
+            🗑️ Limpar (0)
+          </button>
+        </div>
+        <div class="cleanup-option-card">
+          <div>
+            <div style="font-weight: 700; font-size: 13px;">🗓️ Itens não abertos há mais de 30 dias</div>
+            <div id="cleanup-stale-desc" style="font-size: 11.5px; color: var(--text-muted); margin-top: 2px;">Calculando...</div>
+          </div>
+          <button id="cleanup-run-stale-btn" type="button" class="btn-secondary btn-xs" style="white-space: nowrap;">
+            🗑️ Limpar (0)
+          </button>
+        </div>
+        <p class="helper-text" style="margin-top: 8px;">
+          🛡️ <strong>Segurança garantida:</strong> todas as suas palavras já marcadas como conhecidas e o histórico de cards enviados ao Anki são preservados integralmente.
+        </p>
+      </div>
+    </div>
+  </div>
+
+  <!-- Collection / Series Tag Modal -->
+  <div id="library-tag-modal" class="modal-overlay" style="display: none;" role="dialog" aria-modal="true" aria-label="Atribuir Coleção ou Série">
+    <div class="modal-dialog" style="max-width: 440px;">
+      <div class="modal-header">
+        <div>
+          <h2>🏷️ Série / Coleção</h2>
+          <p id="library-tag-item-title">Agrupe episódios, músicas ou artigos relacionados.</p>
+        </div>
+        <button id="close-tag-modal-btn" type="button" class="btn-secondary btn-xs">✕ Fechar</button>
+      </div>
+      <div class="modal-body">
+        <div class="field-stack">
+          <input
+            id="library-tag-input"
+            type="text"
+            class="text-input"
+            placeholder="Ex: Friends S01, HIMYM, Artigos Tech (vazio remove a tag)"
+          />
+          <div id="library-tag-suggestions" class="library-pills-group"></div>
+          <div style="display: flex; justify-content: flex-end; gap: 8px; margin-top: 6px;">
+            <button id="library-tag-clear-btn" type="button" class="btn-secondary btn-xs">Remover Tag</button>
+            <button id="library-tag-save-btn" type="button" class="bt-primary-cta" style="padding: 6px 14px;">Salvar Tag</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Daily Goals & 14-Day Consistency Modal -->
+  <div id="goals-modal" class="modal-overlay" style="display: none;" role="dialog" aria-modal="true" aria-label="Metas Diárias e Consistência">
+    <div class="modal-dialog" style="max-width: 580px;">
+      <div class="modal-header">
+        <div>
+          <h2>🎯 Metas Diárias &amp; Consistência</h2>
+          <p>Personalize seus objetivos diários e acompanhe seus últimos 14 dias de imersão.</p>
+        </div>
+        <button id="close-goals-modal-btn" type="button" class="btn-secondary btn-xs">✕ Fechar</button>
+      </div>
+      <div class="modal-body">
+        <div class="goals-progress-grid">
+          <div class="goals-metric-card">
+            <div style="display: flex; justify-content: space-between; font-size: 12px; font-weight: 700;">
+              <span>🃏 Cards Minerados / Enviados Hoje</span>
+              <span id="goals-modal-cards-text">0 / 10</span>
+            </div>
+            <div class="goals-bar-track"><div id="goals-modal-cards-bar" class="goals-bar-fill" style="width: 0%;"></div></div>
+          </div>
+          <div class="goals-metric-card">
+            <div style="display: flex; justify-content: space-between; font-size: 12px; font-weight: 700;">
+              <span>⏱️ Minutos de Imersão Hoje</span>
+              <span id="goals-modal-mins-text">0 / 15 min</span>
+            </div>
+            <div class="goals-bar-track"><div id="goals-modal-mins-bar" class="goals-bar-fill" style="width: 0%;"></div></div>
+          </div>
+        </div>
+
+        <div style="display: flex; align-items: flex-end; gap: 10px; flex-wrap: wrap; padding: 10px 12px; border-radius: 10px; background: var(--surface-alt); border: 1px solid var(--border); margin-bottom: 14px;">
+          <div class="control-group" style="flex: 1; min-width: 140px;">
+            <label for="goals-cards-input">Meta diária de cards</label>
+            <input id="goals-cards-input" type="number" min="1" max="500" class="text-input" value="10" />
+          </div>
+          <div class="control-group" style="flex: 1; min-width: 140px;">
+            <label for="goals-mins-input">Meta diária de imersão (min)</label>
+            <input id="goals-mins-input" type="number" min="1" max="600" class="text-input" value="15" />
+          </div>
+          <button id="goals-save-btn" type="button" class="bt-primary-cta" style="padding: 8px 14px; white-space: nowrap;">
+            💾 Salvar Metas
+          </button>
+        </div>
+
+        <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;">
+          <strong style="font-size: 12.5px;">📅 Histórico de Consistência (Últimos 14 dias)</strong>
+          <span id="goals-streak-badge" class="library-progress-pill">🔥 0 dias seguidos</span>
+        </div>
+        <div id="goals-calendar-grid" class="goals-calendar-grid"></div>
+        <div style="display: flex; gap: 12px; flex-wrap: wrap; font-size: 11px; color: var(--text-muted); margin-top: 8px;">
+          <span>⬜ Sem atividade</span>
+          <span>🟧 Atividade parcial</span>
+          <span>🟩 Meta diária completa</span>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <div id="toast-container" class="toast-container"></div>
 
   <script>
@@ -4703,6 +5822,7 @@ Did you know that consistent daily exposure often outperforms long cramming sess
     const ingestSubtitleBtn = document.getElementById("ingest-subtitle-btn");
     const ingestBookBtn = document.getElementById("ingest-book-btn");
     const refreshBtn = document.getElementById("refresh-btn");
+    const clearSentBtn = document.getElementById("clear-sent-btn");
     const sendBatchBtn = document.getElementById("send-batch-btn");
 
     const deckSelect = document.getElementById("deckSelect");
@@ -5226,6 +6346,9 @@ Did you know that consistent daily exposure often outperforms long cramming sess
             `Total criados: ${stats.total_created ?? 0} | ` +
             `Web: ${src.web ?? 0} · YouTube: ${src.youtube ?? 0} · ` +
             `Legenda: ${src.subtitle ?? 0} · Livro: ${src.book ?? 0} · Texto: ${src.text ?? 0}`;
+        }
+        if (typeof fetchDailyGoals === "function") {
+          fetchDailyGoals();
         }
       } catch (_err) {
         // Keep local counts if stats request fails transiently
@@ -6984,6 +8107,7 @@ Did you know that consistent daily exposure often outperforms long cramming sess
             const span = document.createElement("span");
             span.className = "sentence";
             span.dataset.rawSentence = seg.text;
+            span.dataset.sentenceIndex = String(totalSentences);
             span.dataset.start = String(seg.start);
             span.dataset.end = String(seg.end);
             if (applyLexicalHighlightingToSpan(span, seg.text, wordIndexCounter)) {
@@ -7006,6 +8130,7 @@ Did you know that consistent daily exposure often outperforms long cramming sess
             const span = document.createElement("span");
             span.className = "sentence";
             span.dataset.rawSentence = sentence;
+            span.dataset.sentenceIndex = String(totalSentences);
             if (applyLexicalHighlightingToSpan(span, sentence, wordIndexCounter)) {
               iPlus1Count += 1;
             }
@@ -7054,10 +8179,19 @@ Did you know that consistent daily exposure often outperforms long cramming sess
         mountLocalMediaPlayer(currentMediaUrl, "Mídia anexada à legenda", isVideo, false);
       }
 
+      if (typeof showReaderResumeBanner === "function") {
+        showReaderResumeBanner(Number(record.last_scroll_index || 0));
+      }
+
       renderLibraryList();
     }
 
     // --- Library & Ingestion ---
+    let libraryFilterType = "all";
+    let libraryFilterStatus = "active";
+    let librarySortBy = "recent";
+    let libraryFilterCollection = "";
+
     async function fetchTexts() {
       try {
         const response = await fetch("/api/texts");
@@ -7069,30 +8203,188 @@ Did you know that consistent daily exposure often outperforms long cramming sess
       }
     }
 
+    function getUnifiedLibraryEntries() {
+      const textEntries = (Array.isArray(libraryTexts) ? libraryTexts : []).map((txt) => ({
+        itemType: "text",
+        itemId: String(txt.id),
+        numericId: Number(txt.id),
+        title: txt.title || "Sem título",
+        sourceType: (txt.source_type || "manual").toLowerCase(),
+        status: (txt.status || "active").toLowerCase(),
+        collectionTag: (txt.collection_tag || "").trim(),
+        lastOpenedAt: txt.last_opened_at || "",
+        lastScrollIndex: Number(txt.last_scroll_index || 0),
+        minedCount: Number(txt.mined_count || 0),
+        comprehensionPct: Number(txt.comprehension_pct || 0),
+        iPlus1Count: Number(txt.i_plus_1_count || 0),
+        createdAt: txt.created_at || "",
+        raw: txt,
+      }));
+      const musicEntries = (Array.isArray(musicLibrary) ? musicLibrary : []).map((tr) => ({
+        itemType: "music",
+        itemId: String(tr.video_id),
+        numericId: Number(tr.id || 0),
+        title: tr.artist ? `${tr.title} — ${tr.artist}` : (tr.title || "Música"),
+        sourceType: "music",
+        status: (tr.status || "active").toLowerCase(),
+        collectionTag: (tr.collection_tag || "").trim(),
+        lastOpenedAt: tr.last_opened_at || "",
+        lastScrollIndex: Number(tr.last_scroll_index || 0),
+        minedCount: 0,
+        comprehensionPct: Number(tr.comprehension_pct || 0),
+        iPlus1Count: Number(tr.i_plus_1_count || 0),
+        createdAt: tr.created_at || "",
+        raw: tr,
+      }));
+      return [...textEntries, ...musicEntries];
+    }
+
+    function refreshLibraryCollectionOptions(allEntries) {
+      const sel = document.getElementById("library-collection-filter");
+      if (!sel) return;
+      const tags = Array.from(
+        new Set(allEntries.map((e) => e.collectionTag).filter(Boolean))
+      ).sort((a, b) => a.localeCompare(b, "pt-BR"));
+      const prev = libraryFilterCollection;
+      sel.innerHTML = `<option value="">📁 Todas as coleções (${tags.length})</option>`;
+      tags.forEach((tag) => {
+        const opt = document.createElement("option");
+        opt.value = tag;
+        opt.textContent = `📁 ${tag}`;
+        sel.appendChild(opt);
+      });
+      if (prev && tags.includes(prev)) {
+        sel.value = prev;
+      } else {
+        libraryFilterCollection = "";
+        sel.value = "";
+      }
+    }
+
     function renderLibraryList() {
-      libraryCountEl.textContent = String(libraryTexts.length);
-      if (!libraryTexts.length) {
-        libraryListEl.innerHTML = `<div class="empty-items">Nenhum texto salvo na biblioteca ainda.</div>`;
+      const allEntries = getUnifiedLibraryEntries();
+      const activeTotal = allEntries.filter((e) => e.status !== "archived").length;
+      libraryCountEl.textContent = String(activeTotal);
+      refreshLibraryCollectionOptions(allEntries);
+
+      let filtered = allEntries.filter((e) => {
+        // Type filter
+        if (libraryFilterType === "subtitle" && e.sourceType !== "subtitle") return false;
+        if (libraryFilterType === "web" && e.sourceType !== "web") return false;
+        if (libraryFilterType === "manual" && !["manual", "text"].includes(e.sourceType)) return false;
+        if (libraryFilterType === "music" && e.itemType !== "music") return false;
+
+        // Status filter
+        const isArchived = e.status === "archived";
+        const isStarted = e.lastScrollIndex > 0 || e.minedCount > 0 || Boolean(e.lastOpenedAt);
+        if (libraryFilterStatus === "archived") {
+          if (!isArchived) return false;
+        } else if (libraryFilterStatus === "in_progress") {
+          if (isArchived || !isStarted) return false;
+        } else if (libraryFilterStatus === "not_started") {
+          if (isArchived || isStarted) return false;
+        } else {
+          // active
+          if (isArchived) return false;
+        }
+
+        // Collection filter
+        if (libraryFilterCollection && e.collectionTag !== libraryFilterCollection) return false;
+
+        return true;
+      });
+
+      if (librarySortBy === "iplus1") {
+        filtered.sort((a, b) => {
+          if (b.iPlus1Count !== a.iPlus1Count) return b.iPlus1Count - a.iPlus1Count;
+          return (b.comprehensionPct || 0) - (a.comprehensionPct || 0);
+        });
+      } else {
+        filtered.sort((a, b) => {
+          const tsA = a.lastOpenedAt || a.createdAt || "";
+          const tsB = b.lastOpenedAt || b.createdAt || "";
+          if (tsB !== tsA) return tsB.localeCompare(tsA);
+          return b.numericId - a.numericId;
+        });
+      }
+
+      const collBanner = document.getElementById("library-collection-banner");
+      if (collBanner) {
+        if (libraryFilterCollection) {
+          const collEntries = allEntries.filter((e) => e.collectionTag === libraryFilterCollection);
+          const avgPct = collEntries.length
+            ? Math.round(
+                collEntries.reduce((acc, e) => acc + (Number(e.comprehensionPct) || 0), 0) /
+                  collEntries.length
+              )
+            : 0;
+          const totalI1 = collEntries.reduce((acc, e) => acc + (Number(e.iPlus1Count) || 0), 0);
+          collBanner.style.display = "flex";
+          collBanner.innerHTML = `
+            <span>📁 Coleção <strong>${escapeHtml(libraryFilterCollection)}</strong> · ${collEntries.length} ${collEntries.length === 1 ? "item" : "itens"}</span>
+            <span>Compreensão média: <strong>${avgPct}%</strong> · <strong>${totalI1}</strong> frases i+1</span>
+          `;
+        } else {
+          collBanner.style.display = "none";
+          collBanner.innerHTML = "";
+        }
+      }
+
+      if (!filtered.length) {
+        libraryListEl.innerHTML = `<div class="empty-items">Nenhum item encontrado para os filtros selecionados.</div>`;
         return;
       }
 
       const fragment = document.createDocumentFragment();
-      libraryTexts.forEach((txt) => {
+      filtered.forEach((entry) => {
+        const isActiveOpen =
+          (entry.itemType === "text" && entry.numericId === currentTextId) ||
+          (entry.itemType === "music" && musicCurrentTrack && musicCurrentTrack.video_id === entry.itemId);
         const row = document.createElement("div");
-        row.className = `library-item ${txt.id === currentTextId ? "active" : ""}`;
-        row.dataset.textId = String(txt.id);
+        row.className = `library-item ${isActiveOpen ? "active" : ""}`;
+        row.dataset.itemType = entry.itemType;
+        row.dataset.itemId = entry.itemId;
+        const pctRounded = Math.round(entry.comprehensionPct || 0);
+        const isArchived = entry.status === "archived";
+        const srcLabel = entry.itemType === "music" ? "🎵 Música" : formatSourceLabel(entry.sourceType);
         row.innerHTML = `
           <div class="library-item-main">
-            <div class="library-item-title">${escapeHtml(txt.title)}</div>
+            <div class="library-item-title">${escapeHtml(entry.title)}</div>
             <div class="library-item-meta">
-              <span class="source-tag ${escapeHtml(txt.source_type)}">${escapeHtml(formatSourceLabel(txt.source_type))}</span>
-              <span>${txt.mined_count || 0} ${(txt.mined_count || 0) === 1 ? "item minerado" : "itens minerados"}</span>
-              ${txt.created_at ? `<span>· ${escapeHtml(txt.created_at)}</span>` : ""}
+              <span class="source-tag ${escapeHtml(entry.sourceType)}">${escapeHtml(srcLabel)}</span>
+              <span>${pctRounded}% compreendido · ${entry.iPlus1Count} i+1</span>
+              ${entry.itemType === "text" ? `<span>· ${entry.minedCount} minerado(s)</span>` : ""}
+              ${entry.lastScrollIndex > 0 ? `<span class="library-progress-pill">📍 Frase #${entry.lastScrollIndex + 1}</span>` : ""}
+              ${entry.collectionTag ? `<span class="library-tag-pill">🏷️ ${escapeHtml(entry.collectionTag)}</span>` : ""}
             </div>
           </div>
-          <button type="button" class="btn-secondary btn-xs" data-action="open-text">Abrir</button>
+          <div class="library-item-actions">
+            <button type="button" class="library-icon-btn" data-lib-action="tag" title="Atribuir ou editar Tag de Série / Coleção">🏷️</button>
+            <button type="button" class="library-icon-btn" data-lib-action="archive" title="${isArchived ? "Reativar item para a aba Ativos" : "Concluir / Arquivar item sem apagar dados"}">${isArchived ? "↩️ Reativar" : "✅ Arquivar"}</button>
+            <button type="button" class="library-icon-btn danger" data-lib-action="delete" title="Excluir item e arquivos de cache (preserva palavras conhecidas e histórico do Anki)">🗑️</button>
+            <button type="button" class="btn-secondary btn-xs" data-lib-action="open">Abrir</button>
+          </div>
         `;
-        row.addEventListener("click", () => openTextFromLibrary(txt.id));
+        row.addEventListener("click", (ev) => {
+          const actionBtn = ev.target.closest("[data-lib-action]");
+          const act = actionBtn ? actionBtn.dataset.libAction : "open";
+          if (actionBtn) ev.stopPropagation();
+          if (act === "delete") {
+            handleDeleteLibraryItem(entry.itemType, entry.itemId, entry.title);
+          } else if (act === "archive") {
+            handleToggleArchiveLibraryItem(entry.itemType, entry.itemId, isArchived ? "active" : "archived", entry.title);
+          } else if (act === "tag") {
+            openLibraryTagModal(entry.itemType, entry.itemId, entry.title, entry.collectionTag);
+          } else {
+            if (entry.itemType === "music") {
+              toggleMusicWorkspace(true);
+              loadMusicTrackById(entry.itemId);
+            } else {
+              if (musicWorkspaceOpen) toggleMusicWorkspace(false);
+              openTextFromLibrary(entry.numericId);
+            }
+          }
+        });
         fragment.appendChild(row);
       });
 
@@ -7653,6 +8945,58 @@ Did you know that consistent daily exposure often outperforms long cramming sess
       const isMonolingual = (d.cardMode || selectedCardMode) === "monolingue";
       if (stageDiscardBtn) stageDiscardBtn.style.display = "inline-flex";
 
+      if (typeof syncFocusFloatingDrawerBadge === "function") {
+        syncFocusFloatingDrawerBadge();
+      }
+
+      if (typeof isStagingChallengeLocked === "function" && isStagingChallengeLocked()) {
+        const pendingGaps =
+          typeof getVersePendingGapCount === "function"
+            ? getVersePendingGapCount(musicCurrentTrack, d.musicVerseIdx)
+            : 0;
+        const lockSubtitle = musicBlindMode && musicGapFillMode
+          ? `Escuta Cega + Modo Lacuna ativos (${pendingGaps} lacuna(s) restante(s)).`
+          : musicBlindMode
+            ? "Escuta Cega ativa — letra e tradução ocultas para não dar spoiler."
+            : `Faltam ${pendingGaps} ${pendingGaps === 1 ? "lacuna" : "lacunas"} neste verso.`;
+        stagingBodyEl.innerHTML = `
+          <div class="stage-challenge-lock" role="status" aria-live="polite">
+            <div class="stage-challenge-lock-icon">🔒</div>
+            <div class="stage-challenge-lock-title">Modo Desafio Ativo</div>
+            <div class="stage-challenge-lock-desc">
+              Preencha as lacunas no verso ou clique em <strong>"Revelar na Bancada"</strong>.<br />
+              <span style="font-size: 11px;">${escapeHtml(lockSubtitle)}</span>
+            </div>
+            <div class="stage-challenge-lock-actions">
+              <button id="stage-challenge-play-btn" type="button" class="btn-secondary btn-xs">
+                ▶ Ouvir Áudio do Verso
+              </button>
+              <button id="stage-challenge-reveal-btn" type="button" class="bt-primary-cta" style="padding: 6px 12px; font-size: 12px;">
+                👁️ Revelar na Bancada
+              </button>
+            </div>
+          </div>
+        `;
+        const playBtn = document.getElementById("stage-challenge-play-btn");
+        const revealBtn = document.getElementById("stage-challenge-reveal-btn");
+        if (playBtn) {
+          playBtn.addEventListener("click", () => {
+            if (typeof playStagedMusicVerseAudio === "function") {
+              playStagedMusicVerseAudio();
+            }
+          });
+        }
+        if (revealBtn) {
+          revealBtn.addEventListener("click", () => {
+            if (stagingDraft) {
+              stagingDraft.challengeRevealed = true;
+              renderStagingWorkbench();
+            }
+          });
+        }
+        return;
+      }
+
       const showLemma =
         d.lemma && d.lemma.trim().toLowerCase() !== d.term.trim().toLowerCase();
       const hasTermTrans =
@@ -7682,6 +9026,44 @@ Did you know that consistent daily exposure often outperforms long cramming sess
       const queuedSet = new Set(d.queuedExampleKeys || []);
 
       const collocationsList = Array.isArray(d.collocations) ? d.collocations : [];
+      const slangNotes = detectSungContractions(d.sentence);
+      const slangBarHtml =
+        slangNotes.length > 0
+          ? `<div class="stage-slang-bar"><strong>🎤 Contrações / Gírias cantadas:</strong> ${slangNotes.map((s) => `<code>${escapeHtml(s.slang)}</code> = ${escapeHtml(s.meaning)}`).join(" · ")}</div>`
+          : "";
+      const falseFriendBarHtml =
+        d.falseFriendWarning
+          ? `<div class="stage-slang-bar" role="alert"><strong>${escapeHtml(d.falseFriendWarning)}</strong></div>`
+          : "";
+      const musicClipBarHtml =
+        d.sourceTypeOverride === "music"
+          ? `
+            <div class="stage-music-clip-bar">
+              <span>
+                🎵 <strong>Áudio da Música</strong>${d.musicTrackMeta ? ` (${escapeHtml(d.musicTrackMeta.title)})` : ""}:
+                ${
+                  d.musicClipLoading
+                    ? "recortando trecho original..."
+                    : d.musicClipFilename
+                      ? (d.useMusicClip ? "recorte original pronto (tag source::music)" : "usando TTS sintético")
+                      : "fallback TTS"
+                }
+              </span>
+              <span style="display:inline-flex;gap:6px;align-items:center;">
+                ${
+                  d.musicClipUrl
+                    ? `<button id="stage-play-music-clip-btn" type="button" class="btn-secondary btn-xs">▶ Ouvir Recorte</button>`
+                    : ""
+                }
+                ${
+                  d.musicClipFilename
+                    ? `<button id="stage-toggle-music-clip-btn" type="button" class="btn-secondary btn-xs">${d.useMusicClip ? "Usar TTS" : "Usar Áudio Original"}</button>`
+                    : ""
+                }
+              </span>
+            </div>
+          `
+          : "";
       const collocationsBarHtml =
         collocationsList.length > 0
           ? `
@@ -7874,6 +9256,9 @@ Did you know that consistent daily exposure often outperforms long cramming sess
         </div>
 
         ${!isMonolingual ? lingLineHtml : ""}
+        ${musicClipBarHtml}
+        ${slangBarHtml}
+        ${falseFriendBarHtml}
         ${collocationsBarHtml}
         ${monoPreviewBlockHtml}
 
@@ -8278,6 +9663,21 @@ Did you know that consistent daily exposure often outperforms long cramming sess
         });
       }
 
+      const stagePlayMusicClipBtn = document.getElementById("stage-play-music-clip-btn");
+      if (stagePlayMusicClipBtn && stagingDraft && stagingDraft.musicClipUrl) {
+        stagePlayMusicClipBtn.addEventListener("click", () => {
+          const clipAudio = new Audio(stagingDraft.musicClipUrl);
+          clipAudio.play().catch(() => showToast("Não foi possível reproduzir o recorte.", "error"));
+        });
+      }
+      const stageToggleMusicClipBtn = document.getElementById("stage-toggle-music-clip-btn");
+      if (stageToggleMusicClipBtn && stagingDraft) {
+        stageToggleMusicClipBtn.addEventListener("click", () => {
+          stagingDraft.useMusicClip = !stagingDraft.useMusicClip;
+          renderStagingWorkbench();
+        });
+      }
+
       stagingBodyEl.querySelectorAll("[data-colloc-reverso]").forEach((btn) => {
         btn.addEventListener("click", () => {
           const phrase = btn.dataset.collocReverso || "";
@@ -8451,6 +9851,7 @@ Did you know that consistent daily exposure often outperforms long cramming sess
       stagingDraft.termTranslation = "";
       stagingDraft.examples = [];
       stagingDraft.collocations = [];
+      stagingDraft.falseFriendWarning = "";
       stagingDraft.attachedExamples = [];
       stagingDraft.queuedExampleKeys = [];
       stagingDraft.reversoOpen = false;
@@ -8498,6 +9899,7 @@ Did you know that consistent daily exposure often outperforms long cramming sess
         }
         stagingDraft.examples = Array.isArray(data.examples) ? data.examples : [];
         stagingDraft.collocations = Array.isArray(data.collocations) ? data.collocations : [];
+        stagingDraft.falseFriendWarning = (data.false_friend_warning || "").trim();
         stagingDraft.lookupSource = data.source || "reverso";
 
         if (!stagingDraft.translation.trim()) {
@@ -8564,6 +9966,7 @@ Did you know that consistent daily exposure often outperforms long cramming sess
         definition: "",
         examples: [],
         collocations: [],
+        falseFriendWarning: "",
         attachedExamples: [],
         queuedExampleKeys: [],
         lookupSource: "reverso",
@@ -8574,6 +9977,7 @@ Did you know that consistent daily exposure often outperforms long cramming sess
         voice: voiceSelect.value || "en-US-AndrewNeural",
         speechRate: "+0%",
         cardMode: selectedCardMode,
+        ...(options && options.musicContext ? options.musicContext : {}),
       };
 
       flashSentence(sentenceEl);
@@ -8617,6 +10021,7 @@ Did you know that consistent daily exposure often outperforms long cramming sess
         stagingDraft.termTranslation = (data.term_translation || "").trim();
         stagingDraft.examples = Array.isArray(data.examples) ? data.examples : [];
         stagingDraft.collocations = Array.isArray(data.collocations) ? data.collocations : [];
+        stagingDraft.falseFriendWarning = (data.false_friend_warning || "").trim();
         stagingDraft.lookupSource = data.source || "reverso";
 
         // Auto-populate PT Front without requiring an extra click
@@ -8676,9 +10081,13 @@ Did you know that consistent daily exposure often outperforms long cramming sess
             examples: [],
             voice: draftSnapshot.voice || voiceSelect.value || "en-US-AndrewNeural",
             speech_rate: draftSnapshot.speechRate || "+0%",
-            source_type: currentTextSource || "text",
+            source_type: draftSnapshot.sourceTypeOverride || currentTextSource || "text",
             card_mode: draftSnapshot.cardMode || selectedCardMode,
             deck_name: deckSelect.value || "Sentence Mining",
+            custom_audio_file:
+              draftSnapshot.sourceTypeOverride === "music" && draftSnapshot.useMusicClip
+                ? draftSnapshot.musicClipFilename || ""
+                : "",
           }),
         });
 
@@ -8779,9 +10188,13 @@ Did you know that consistent daily exposure often outperforms long cramming sess
             examples: draftSnapshot.attachedExamples || [],
             voice: draftSnapshot.voice || voiceSelect.value || "en-US-AndrewNeural",
             speech_rate: draftSnapshot.speechRate || "+0%",
-            source_type: currentTextSource || "text",
+            source_type: draftSnapshot.sourceTypeOverride || currentTextSource || "text",
             card_mode: draftSnapshot.cardMode || selectedCardMode,
             deck_name: deckSelect.value || "Sentence Mining",
+            custom_audio_file:
+              draftSnapshot.sourceTypeOverride === "music" && draftSnapshot.useMusicClip
+                ? draftSnapshot.musicClipFilename || ""
+                : "",
           }),
         });
 
@@ -9067,6 +10480,10 @@ Did you know that consistent daily exposure often outperforms long cramming sess
           return;
         }
         const sentenceText = sentenceEl.textContent.trim();
+        const sIdx = Number(sentenceEl.dataset.sentenceIndex);
+        if (Number.isFinite(sIdx) && sIdx >= 0 && typeof scheduleTextScrollProgressSave === "function") {
+          scheduleTextScrollProgressSave(sIdx);
+        }
         stageCaptureInWorkbench(sentenceText, sentenceText, sentenceEl, {
           autoSelectKeyword: true,
         });
@@ -9144,6 +10561,9 @@ Did you know that consistent daily exposure often outperforms long cramming sess
     window.addEventListener("scroll", () => {
       if (contextTrimPopoverEl.style.display !== "none") {
         hideContextTrimPopover();
+      }
+      if (typeof handleReaderWindowScrollProgress === "function") {
+        handleReaderWindowScrollProgress();
       }
     }, { passive: true });
 
@@ -10197,6 +11617,10 @@ Did you know that consistent daily exposure often outperforms long cramming sess
       if (leechesBarEl) {
         leechesBarEl.style.display = activeQueueTab === "leeches" ? "flex" : "none";
       }
+      if (clearSentBtn) {
+        clearSentBtn.style.display =
+          activeQueueTab === "sent" && sentItems.length > 0 ? "inline-flex" : "none";
+      }
     }
 
     function buildLookupPanelHtml(item, state) {
@@ -10419,6 +11843,11 @@ Did you know that consistent daily exposure often outperforms long cramming sess
           <span class="mode-badge ${itemMode}">
             ${isMonolingual ? "🇺🇸 Monolíngue (Palavra)" : "🇧🇷→🇺🇸 Shangrila (Frase)"}
           </span>
+          ${
+            item.source_type === "music"
+              ? `<span class="source-tag music">${item.custom_audio_file ? "🎵 Áudio Original · source::music" : "🎵 Música · source::music"}</span>`
+              : ""
+          }
           <button
             type="button"
             class="btn-switch-mode"
@@ -11331,6 +12760,52 @@ Did you know that consistent daily exposure often outperforms long cramming sess
         });
       }
     });
+
+    if (clearSentBtn) {
+      clearSentBtn.addEventListener("click", async () => {
+        const sentCount = items.filter((i) => i.synced_anki).length;
+        if (!sentCount) return;
+
+        const confirmed = window.confirm(
+          "Limpar a lista de enviados do SentenceMiner? Isso remove apenas o histórico visual desta tela — todos os seus cards no Anki e suas palavras conhecidas permanecem intactos."
+        );
+        if (!confirmed) return;
+
+        clearSentBtn.disabled = true;
+        const originalText = clearSentBtn.textContent;
+        clearSentBtn.textContent = "Limpando...";
+
+        try {
+          const response = await fetch("/api/cards/sent/clear", {
+            method: "DELETE",
+            headers: { "X-SM-Client": "SentenceMiner" },
+          });
+          const data = await response.json().catch(() => ({}));
+          if (!response.ok) {
+            throw new Error(data.detail || "Falha ao limpar o histórico de enviados.");
+          }
+          const cleared = Number(data.cleared || 0);
+          items = items.filter((i) => !i.synced_anki);
+          renderItems();
+          await Promise.all([
+            fetchItems(),
+            fetchStats(),
+            typeof fetchDailyGoals === "function" ? fetchDailyGoals() : Promise.resolve(),
+          ]);
+          showToast(
+            cleared === 1
+              ? "Histórico limpo: 1 item removido da lista de enviados (Anki e vocabulário intactos)."
+              : `Histórico limpo: ${cleared} itens removidos da lista de enviados (Anki e vocabulário intactos).`,
+            "success"
+          );
+        } catch (err) {
+          showToast(err.message || "Erro ao limpar o histórico de enviados.", "error");
+        } finally {
+          clearSentBtn.disabled = false;
+          clearSentBtn.textContent = originalText;
+        }
+      });
+    }
 
     // --- Direct Reverso Term/Phrasal Verb Search Modal ---
     const openReversoSearchModalBtn = document.getElementById("open-reverso-search-modal-btn");
@@ -12919,12 +14394,1402 @@ Did you know that consistent daily exposure often outperforms long cramming sess
     });
     syncDifficultyBarVisibility();
 
+    // --- YouTube Music Study Module ---
+    const toggleMusicWorkspaceBtn = document.getElementById("toggle-music-workspace-btn");
+    const musicBackToReaderBtn = document.getElementById("music-back-to-reader-btn");
+    const textStudyWorkspaceEl = document.getElementById("text-study-workspace");
+    const musicStudyWorkspaceEl = document.getElementById("music-study-workspace");
+    const musicUrlInput = document.getElementById("music-url-input");
+    const musicImportBtn = document.getElementById("music-import-btn");
+    const musicImportStatusEl = document.getElementById("music-import-status");
+    const musicLibraryStripEl = document.getElementById("music-library-strip");
+    const musicPlayerCardEl = document.getElementById("music-player-card");
+    const musicCoverHostEl = document.getElementById("music-cover-host");
+    const musicTrackTitleEl = document.getElementById("music-track-title");
+    const musicTrackSubEl = document.getElementById("music-track-sub");
+    const musicThermoRowEl = document.getElementById("music-thermo-row");
+    const musicAudioEl = document.getElementById("music-audio-el");
+    const musicPlayBtn = document.getElementById("music-play-btn");
+    const musicTimeCurEl = document.getElementById("music-time-cur");
+    const musicTimeDurEl = document.getElementById("music-time-dur");
+    const musicSeekSlider = document.getElementById("music-seek-slider");
+    const musicSpeedSelect = document.getElementById("music-speed-select");
+    const musicBlindBtn = document.getElementById("music-blind-btn");
+    const musicLoopBtn = document.getElementById("music-loop-btn");
+    const musicGapfillBtn = document.getElementById("music-gapfill-btn");
+    const musicGapAutopauseWrap = document.getElementById("music-gap-autopause-wrap");
+    const musicGapAutopauseChk = document.getElementById("music-gap-autopause-chk");
+    const musicLyricsBoxEl = document.getElementById("music-lyrics-box");
+
+    const SUNG_CONTRACTIONS_MAP = {
+      wanna: "want to (querer)",
+      gonna: "going to (ir fazer)",
+      gotta: "got to / have to (ter que)",
+      "ain't": "am not / isn't / aren't / haven't",
+      kinda: "kind of (meio que)",
+      sorta: "sort of (meio que)",
+      lemme: "let me (deixe-me)",
+      gimme: "give me (me dê)",
+      outta: "out of (para fora de)",
+      dunno: "don't know (não sei)",
+      "'cause": "because (porque)",
+      cause: "because (porque)",
+      "y'all": "you all (vocês todos)",
+      ima: "I'm going to (eu vou)",
+      "i'mma": "I'm going to (eu vou)",
+      watcha: "what are you (o que você está)",
+      whatcha: "what are you (o que você está)",
+      tryna: "trying to (tentando)",
+      finna: "fixing to / going to (prestes a)",
+      coulda: "could have (poderia ter)",
+      woulda: "would have (teria)",
+      shoulda: "should have (deveria ter)",
+    };
+
+    function detectSungContractions(sentence) {
+      const text = String(sentence || "");
+      const tokens = text.match(/[a-zA-Z']+|\b'cause\b/gi) || [];
+      const found = [];
+      const seen = new Set();
+      tokens.forEach((raw) => {
+        const key = raw.toLowerCase();
+        if (SUNG_CONTRACTIONS_MAP[key] && !seen.has(key)) {
+          seen.add(key);
+          found.push({ slang: raw, meaning: SUNG_CONTRACTIONS_MAP[key] });
+        }
+      });
+      return found;
+    }
+
+    let musicWorkspaceOpen = false;
+    let musicLibrary = [];
+    let musicCurrentTrack = null;
+    let musicActiveVerseIdx = -1;
+    let musicBlindMode = false;
+    let musicLoopActive = false;
+    let musicGapFillMode = false;
+    let musicGapPausedVerses = new Set();
+    let musicGapSolvedMap = new Map();
+
+    function formatMusicTime(sec) {
+      const s = Math.max(0, Math.floor(Number(sec) || 0));
+      const mm = String(Math.floor(s / 60)).padStart(2, "0");
+      const ss = String(s % 60).padStart(2, "0");
+      return `${mm}:${ss}`;
+    }
+
+    function toggleMusicWorkspace(forceState = null) {
+      musicWorkspaceOpen = forceState === null ? !musicWorkspaceOpen : Boolean(forceState);
+      if (textStudyWorkspaceEl) {
+        textStudyWorkspaceEl.style.display = musicWorkspaceOpen ? "none" : "flex";
+      }
+      if (musicStudyWorkspaceEl) {
+        musicStudyWorkspaceEl.style.display = musicWorkspaceOpen ? "flex" : "none";
+      }
+      if (toggleMusicWorkspaceBtn) {
+        toggleMusicWorkspaceBtn.classList.toggle("music-active", musicWorkspaceOpen);
+      }
+      if (musicWorkspaceOpen) {
+        fetchMusicLibrary();
+      } else if (musicAudioEl && !musicAudioEl.paused) {
+        musicAudioEl.pause();
+      }
+    }
+
+    function computeLocalTrackThermometer(track) {
+      const lines = Array.isArray(track?.lyrics_lines) ? track.lyrics_lines : [];
+      if (!lines.length) {
+        return {
+          pct: track?.comprehension_pct || 0,
+          i1: track?.i_plus_1_count || 0,
+          wpm: track?.vocal_density_wpm || 0,
+        };
+      }
+      let totalWords = 0;
+      let knownCount = 0;
+      let i1 = 0;
+      lines.forEach((line) => {
+        const toks = String(line.text || "").match(/[a-zA-Z]+(?:['’-][a-zA-Z]+)*/g) || [];
+        const normToks = toks.map((t) => normalizeExactWord(t.replace(/’/g, "'"))).filter(Boolean);
+        const unk = new Set();
+        normToks.forEach((w) => {
+          totalWords += 1;
+          if (isWordKnown(w)) {
+            knownCount += 1;
+          } else {
+            unk.add(w);
+          }
+        });
+        if (normToks.length >= 2 && unk.size === 1) i1 += 1;
+      });
+      const pct = totalWords > 0 ? Math.round((knownCount / totalWords) * 1000) / 10 : 0;
+      const durMin = track.duration && track.duration > 5 ? track.duration / 60 : 0;
+      const wpm = durMin > 0 ? Math.round((totalWords / durMin) * 10) / 10 : 0;
+      return { pct, i1, wpm };
+    }
+
+    function renderMusicLibraryStrip() {
+      if (!musicLibraryStripEl) return;
+      if (!musicLibrary.length) {
+        musicLibraryStripEl.innerHTML = `
+          <div class="empty-items" style="width: 100%; padding: 12px;">
+            Nenhuma música importada ainda. Cole um link do YouTube acima para começar!
+          </div>
+        `;
+        return;
+      }
+
+      musicLibraryStripEl.innerHTML = "";
+      const visibleTracks = musicLibrary.filter((t) => (t.status || "active") !== "archived");
+      if (!visibleTracks.length) {
+        musicLibraryStripEl.innerHTML = `
+          <div class="empty-items" style="width: 100%; padding: 12px;">
+            Todas as músicas estão arquivadas. Veja-as na aba Biblioteca → Arquivados ou importe uma nova música acima.
+          </div>
+        `;
+        return;
+      }
+      visibleTracks.forEach((track) => {
+        const isActive = musicCurrentTrack && musicCurrentTrack.video_id === track.video_id;
+        const card = document.createElement("div");
+        card.className = `music-lib-card ${isActive ? "active" : ""}`;
+        const coverHtml = track.cover_url
+          ? `<img class="music-lib-thumb" src="${escapeHtml(track.cover_url)}" alt="${escapeHtml(track.title)}" />`
+          : `<div class="music-lib-thumb">🎵</div>`;
+        const subText = [track.artist, track.album].filter(Boolean).join(" · ");
+        card.innerHTML = `
+          ${coverHtml}
+          <div class="music-lib-meta">
+            <div class="music-lib-title" title="${escapeHtml(track.title)}">${escapeHtml(track.title)}</div>
+            <div class="music-lib-sub" title="${escapeHtml(subText)}">${escapeHtml(subText || "YouTube Music")}</div>
+            <span class="music-lib-badge">${Math.round(Number(track.comprehension_pct || 0))}% compreendido · ${Number(track.i_plus_1_count || 0)} versos i+1${track.collection_tag ? ` · 🏷️ ${escapeHtml(track.collection_tag)}` : ""}</span>
+          </div>
+          <div style="display:flex;flex-direction:column;gap:3px;flex-shrink:0;">
+            <button type="button" class="music-lib-del" data-music-card-action="archive" title="Concluir / Arquivar música sem apagar dados">✅</button>
+            <button type="button" class="music-lib-del" data-music-card-action="delete" title="Excluir música e arquivos físicos em disco (preserva palavras conhecidas)">🗑️</button>
+          </div>
+        `;
+        card.addEventListener("click", (ev) => {
+          if (ev.target.closest("[data-music-card-action]")) return;
+          loadMusicTrackById(track.video_id);
+        });
+        card.querySelector('[data-music-card-action="archive"]').addEventListener("click", async (ev) => {
+          ev.stopPropagation();
+          await handleToggleArchiveLibraryItem("music", track.video_id, "archived", track.title);
+        });
+        card.querySelector('[data-music-card-action="delete"]').addEventListener("click", async (ev) => {
+          ev.stopPropagation();
+          await handleDeleteLibraryItem("music", track.video_id, track.title);
+        });
+        musicLibraryStripEl.appendChild(card);
+      });
+    }
+
+    async function fetchMusicLibrary() {
+      try {
+        const resp = await fetch("/api/music/library");
+        if (resp.ok) {
+          musicLibrary = await resp.json();
+          renderMusicLibraryStrip();
+          renderLibraryList();
+        }
+      } catch (_err) {
+        // ignore
+      }
+    }
+
+    function renderMusicThermometer() {
+      if (!musicThermoRowEl || !musicCurrentTrack) return;
+      const t = computeLocalTrackThermometer(musicCurrentTrack);
+      const sourceText =
+        musicCurrentTrack.lyrics_source === "syncedlyrics"
+          ? "Letra .lrc sincronizada"
+          : musicCurrentTrack.lyrics_source === "youtube_captions"
+            ? "Legenda YouTube"
+            : "Sem letra sincronizada";
+      musicThermoRowEl.innerHTML = `
+        <span class="iplus1-summary-pill">${t.pct}% compreendido · ${t.i1} versos i+1</span>
+        ${t.wpm ? `<span class="stat-pill" style="padding:2px 8px;font-size:11px;">🎤 ${t.wpm} pal/min</span>` : ""}
+        <span class="stat-pill" style="padding:2px 8px;font-size:11px;">${escapeHtml(sourceText)}</span>
+      `;
+    }
+
+    function renderMusicVerseHtml(line) {
+      const text = String(line.text || "");
+      const parts = text.split(/([a-zA-Z]+(?:['’-][a-zA-Z]+)*)/g);
+      let gapCursor = 0;
+
+      return parts
+        .map((part) => {
+          if (!part) return "";
+          if (!/^[a-zA-Z]+(?:['’-][a-zA-Z]+)*$/.test(part)) {
+            return escapeHtml(part);
+          }
+          const norm = normalizeExactWord(part.replace(/’/g, "'"));
+          const known = isWordKnown(norm);
+
+          if (musicGapFillMode && !known && norm.length >= 2) {
+            const gapKey = `${line.index}:${gapCursor}`;
+            gapCursor += 1;
+            const solved = musicGapSolvedMap.get(gapKey);
+            if (solved) {
+              return `<span class="reader-word word-known" data-music-word="${escapeHtml(part)}">${escapeHtml(part)}</span>`;
+            }
+            const widthPx = Math.max(66, Math.min(150, part.length * 10 + 18));
+            return `<input type="text" class="music-gap-input" style="width:${widthPx}px;" data-gap-key="${escapeHtml(gapKey)}" data-gap-answer="${escapeHtml(norm)}" data-gap-display="${escapeHtml(part)}" placeholder="___" autocomplete="off" spellcheck="false" />`;
+          }
+
+          if (known) {
+            return `<span class="reader-word word-known" data-music-word="${escapeHtml(part)}">${escapeHtml(part)}</span>`;
+          }
+          return `<span class="reader-word" data-music-word="${escapeHtml(part)}">${escapeHtml(part)}</span>`;
+        })
+        .join("");
+    }
+
+    function renderMusicLyrics() {
+      if (!musicLyricsBoxEl || !musicCurrentTrack) return;
+      const lines = Array.isArray(musicCurrentTrack.lyrics_lines) ? musicCurrentTrack.lyrics_lines : [];
+      musicLyricsBoxEl.classList.toggle("blind-mode", musicBlindMode);
+
+      if (!lines.length) {
+        musicLyricsBoxEl.innerHTML = `
+          <div class="empty-items">
+            Não foi encontrada letra sincronizada (.lrc) nem legenda no YouTube para esta faixa. Você ainda pode ouvir a música no player acima.
+          </div>
+        `;
+        return;
+      }
+
+      musicLyricsBoxEl.innerHTML = "";
+      lines.forEach((line, idx) => {
+        const toks = String(line.text || "").match(/[a-zA-Z]+(?:['’-][a-zA-Z]+)*/g) || [];
+        const normToks = toks.map((t) => normalizeExactWord(t.replace(/’/g, "'"))).filter(Boolean);
+        const unkSet = new Set(normToks.filter((w) => !isWordKnown(w)));
+        const isIPlus1 = normToks.length >= 2 && unkSet.size === 1;
+
+        const row = document.createElement("div");
+        row.className = `music-verse ${idx === musicActiveVerseIdx ? "active" : ""} ${isIPlus1 ? "is-iplus1" : ""}`;
+        row.dataset.verseIdx = String(idx);
+        row.innerHTML = `
+          <span class="music-verse-time">${formatMusicTime(line.start)}</span>
+          <span class="music-verse-text">${renderMusicVerseHtml(line)}</span>
+        `;
+
+        row.addEventListener("click", async (ev) => {
+          if (ev.target.closest("input.music-gap-input")) {
+            ev.stopPropagation();
+            return;
+          }
+          if (ev.altKey) {
+            const wordSpan = ev.target.closest("[data-music-word]");
+            if (wordSpan) {
+              ev.preventDefault();
+              ev.stopPropagation();
+              const norm = normalizeExactWord(wordSpan.dataset.musicWord || "");
+              if (isValidKnownWord(norm)) {
+                if (isWordKnown(norm)) {
+                  await unmarkWordAsKnown(norm);
+                } else {
+                  await markWordAsKnown(norm, false);
+                }
+                renderMusicThermometer();
+                renderMusicLyrics();
+                fetchMusicLibrary();
+              }
+              return;
+            }
+          }
+
+          musicActiveVerseIdx = idx;
+          highlightActiveMusicVerse(false);
+          if (musicAudioEl) {
+            musicAudioEl.currentTime = Math.max(0, Number(line.start || 0));
+            musicAudioEl.play().catch(() => {});
+          }
+          stageMusicVerseInWorkbench(musicCurrentTrack, line, { verseIdx: idx });
+        });
+
+        row.querySelectorAll("input.music-gap-input").forEach((inp) => {
+          inp.addEventListener("click", (ev) => ev.stopPropagation());
+          inp.addEventListener("keydown", (ev) => {
+            if (ev.key !== "Enter") return;
+            ev.preventDefault();
+            ev.stopPropagation();
+            const typed = normalizeExactWord(inp.value.replace(/’/g, "'"));
+            const ans = inp.dataset.gapAnswer || "";
+            if (typed === ans) {
+              musicGapSolvedMap.set(inp.dataset.gapKey, true);
+              inp.classList.remove("wrong");
+              inp.classList.add("correct");
+              inp.value = inp.dataset.gapDisplay || ans;
+              inp.disabled = true;
+              const nextInp = row.querySelector("input.music-gap-input:not(:disabled)");
+              if (nextInp) {
+                nextInp.focus();
+                if (stagingDraft && stagingDraft.sourceTypeOverride === "music") {
+                  renderStagingWorkbench();
+                }
+              } else {
+                // All gaps in this verse are solved: unlock Bancada automatically!
+                if (
+                  stagingDraft &&
+                  stagingDraft.sourceTypeOverride === "music" &&
+                  stagingDraft.musicVerseIdx === idx
+                ) {
+                  stagingDraft.challengeRevealed = true;
+                  renderStagingWorkbench();
+                } else {
+                  stageMusicVerseInWorkbench(musicCurrentTrack, line, {
+                    verseIdx: idx,
+                    forceReveal: true,
+                  });
+                }
+                showToast("✓ Todas as lacunas concluídas! Bancada destravada.", "success");
+                if (musicAudioEl && musicAudioEl.paused) {
+                  musicAudioEl.play().catch(() => {});
+                }
+              }
+            } else {
+              inp.classList.remove("correct");
+              inp.classList.add("wrong");
+              if (musicAudioEl) {
+                musicAudioEl.currentTime = Math.max(0, Number(line.start || 0));
+                musicAudioEl.play().catch(() => {});
+              }
+            }
+          });
+        });
+
+        musicLyricsBoxEl.appendChild(row);
+      });
+    }
+
+    function highlightActiveMusicVerse(autoScroll = true) {
+      if (!musicLyricsBoxEl) return;
+      musicLyricsBoxEl.querySelectorAll(".music-verse").forEach((el) => {
+        const match = Number(el.dataset.verseIdx) === musicActiveVerseIdx;
+        el.classList.toggle("active", match);
+        if (match && autoScroll) {
+          el.scrollIntoView({ behavior: "smooth", block: "nearest" });
+        }
+      });
+    }
+
+    async function stageMusicVerseInWorkbench(track, line, options = {}) {
+      const cleanSentence = String(line?.text || "").replace(/\s+/g, " ").trim();
+      if (!cleanSentence || !track) return;
+
+      const resolvedIdx =
+        typeof options.verseIdx === "number"
+          ? options.verseIdx
+          : Math.max(0, (track.lyrics_lines || []).indexOf(line));
+      const initialMusicContext = {
+        sourceTypeOverride: "music",
+        musicTrackMeta: {
+          video_id: track.video_id,
+          title: track.title,
+          artist: track.artist,
+        },
+        musicVerseIdx: resolvedIdx,
+        musicVerseLine: line,
+        challengeRevealed: Boolean(options.forceReveal),
+        musicClipLoading: true,
+        musicClipFilename: "",
+        musicClipUrl: "",
+        useMusicClip: true,
+      };
+
+      await stageCaptureInWorkbench(cleanSentence, cleanSentence, null, {
+        autoSelectKeyword: true,
+        musicContext: initialMusicContext,
+      });
+
+      if (!stagingDraft) return;
+      const draftId = stagingDraft.id;
+
+      try {
+        const resp = await fetch("/api/music/clip-audio", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            video_id: track.video_id,
+            start: Number(line.start || 0),
+            end: Number(line.end || Number(line.start || 0) + 4),
+            word: stagingDraft.term || "",
+          }),
+        });
+        const clipData = await resp.json().catch(() => ({}));
+        if (stagingDraft && stagingDraft.id === draftId) {
+          stagingDraft.musicClipLoading = false;
+          if (resp.ok && clipData.clip_filename) {
+            stagingDraft.musicClipFilename = clipData.clip_filename;
+            stagingDraft.musicClipUrl = clipData.clip_url;
+            stagingDraft.useMusicClip = true;
+          }
+          renderStagingWorkbench();
+        }
+      } catch (_err) {
+        if (stagingDraft && stagingDraft.id === draftId) {
+          stagingDraft.musicClipLoading = false;
+          renderStagingWorkbench();
+        }
+      }
+    }
+
+    function renderLoadedMusicTrack(track) {
+      musicCurrentTrack = track;
+      musicActiveVerseIdx = -1;
+      musicGapPausedVerses = new Set();
+      musicGapSolvedMap = new Map();
+
+      if (musicPlayerCardEl) musicPlayerCardEl.style.display = "block";
+      if (musicCoverHostEl) {
+        if (track.cover_url) {
+          musicCoverHostEl.innerHTML = `<img class="music-cover-art" src="${escapeHtml(track.cover_url)}" alt="${escapeHtml(track.title)}" style="border:none;" />`;
+        } else {
+          musicCoverHostEl.textContent = "🎵";
+        }
+      }
+      if (musicTrackTitleEl) musicTrackTitleEl.textContent = track.title || "Sem título";
+      if (musicTrackSubEl) {
+        musicTrackSubEl.textContent = [track.artist, track.album].filter(Boolean).join(" · ") || "YouTube Music";
+      }
+      renderMusicThermometer();
+
+      if (musicAudioEl) {
+        musicAudioEl.pause();
+        musicAudioEl.src = track.audio_url;
+        musicAudioEl.playbackRate = Number(musicSpeedSelect?.value || 1);
+        musicAudioEl.load();
+      }
+      if (musicPlayBtn) musicPlayBtn.textContent = "▶ Tocar";
+      if (musicTimeCurEl) musicTimeCurEl.textContent = "00:00";
+      if (musicTimeDurEl) musicTimeDurEl.textContent = formatMusicTime(track.duration || 0);
+      if (musicSeekSlider) {
+        musicSeekSlider.value = "0";
+        musicSeekSlider.max = String(Math.max(1, Number(track.duration || 100)));
+      }
+
+      renderMusicLyrics();
+      renderMusicLibraryStrip();
+    }
+
+    async function loadMusicTrackById(videoId) {
+      try {
+        const resp = await fetch(`/api/music/track/${encodeURIComponent(videoId)}`);
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok) throw new Error(data.detail || "Falha ao carregar música.");
+        renderLoadedMusicTrack(data);
+      } catch (err) {
+        showToast(err.message || "Erro ao carregar música.", "error");
+      }
+    }
+
+    async function handleImportYoutubeMusic() {
+      const rawUrl = (musicUrlInput?.value || "").trim();
+      if (!rawUrl) {
+        showToast("Cole uma URL válida do YouTube ou YouTube Music.", "warning");
+        return;
+      }
+      if (musicImportBtn) {
+        musicImportBtn.disabled = true;
+        musicImportBtn.textContent = "⏳ Baixando...";
+      }
+      if (musicImportStatusEl) {
+        musicImportStatusEl.textContent = "Baixando áudio, capa, metadados e buscando letra sincronizada (.lrc)...";
+      }
+      try {
+        const resp = await fetch("/api/music/import", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ url: rawUrl }),
+        });
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok) {
+          throw new Error(data.detail || "Falha ao importar música do YouTube.");
+        }
+        if (musicUrlInput) musicUrlInput.value = "";
+        if (musicImportStatusEl) {
+          musicImportStatusEl.textContent = `✓ "${data.title}" (${data.artist}) pronta para estudo!`;
+        }
+        await fetchMusicLibrary();
+        renderLoadedMusicTrack(data);
+        showToast(`Música "${data.title}" importada com sucesso!`, "success");
+      } catch (err) {
+        if (musicImportStatusEl) {
+          musicImportStatusEl.textContent = `Erro: ${err.message || "verifique o link do YouTube."}`;
+        }
+        showToast(err.message || "Erro ao importar música.", "error");
+      } finally {
+        if (musicImportBtn) {
+          musicImportBtn.disabled = false;
+          musicImportBtn.textContent = "🎵 Importar Música";
+        }
+      }
+    }
+
+    if (toggleMusicWorkspaceBtn) {
+      toggleMusicWorkspaceBtn.addEventListener("click", () => toggleMusicWorkspace(null));
+    }
+    if (musicBackToReaderBtn) {
+      musicBackToReaderBtn.addEventListener("click", () => toggleMusicWorkspace(false));
+    }
+    if (musicImportBtn) {
+      musicImportBtn.addEventListener("click", handleImportYoutubeMusic);
+    }
+    if (musicUrlInput) {
+      musicUrlInput.addEventListener("keydown", (ev) => {
+        if (ev.key === "Enter") {
+          ev.preventDefault();
+          handleImportYoutubeMusic();
+        }
+      });
+    }
+    if (musicPlayBtn && musicAudioEl) {
+      musicPlayBtn.addEventListener("click", () => {
+        if (musicAudioEl.paused) {
+          musicAudioEl.play().catch(() => {});
+        } else {
+          musicAudioEl.pause();
+        }
+      });
+      musicAudioEl.addEventListener("play", () => {
+        musicPlayBtn.textContent = "⏸ Pausar";
+      });
+      musicAudioEl.addEventListener("pause", () => {
+        musicPlayBtn.textContent = "▶ Tocar";
+      });
+      musicAudioEl.addEventListener("loadedmetadata", () => {
+        if (isFinite(musicAudioEl.duration) && musicAudioEl.duration > 0) {
+          if (musicSeekSlider) musicSeekSlider.max = String(musicAudioEl.duration);
+          if (musicTimeDurEl) musicTimeDurEl.textContent = formatMusicTime(musicAudioEl.duration);
+        }
+      });
+      musicAudioEl.addEventListener("timeupdate", () => {
+        const cur = musicAudioEl.currentTime || 0;
+        if (musicSeekSlider) musicSeekSlider.value = String(cur);
+        if (musicTimeCurEl) musicTimeCurEl.textContent = formatMusicTime(cur);
+
+        if (!musicCurrentTrack || !Array.isArray(musicCurrentTrack.lyrics_lines)) return;
+        const lines = musicCurrentTrack.lyrics_lines;
+
+        if (musicLoopActive && musicActiveVerseIdx >= 0 && lines[musicActiveVerseIdx]) {
+          const activeLine = lines[musicActiveVerseIdx];
+          if (cur >= activeLine.end) {
+            musicAudioEl.currentTime = Math.max(0, activeLine.start);
+            return;
+          }
+        }
+
+        let foundIdx = -1;
+        for (let i = 0; i < lines.length; i++) {
+          if (cur >= lines[i].start && cur < lines[i].end) {
+            foundIdx = i;
+            break;
+          }
+        }
+        if (foundIdx >= 0 && foundIdx !== musicActiveVerseIdx) {
+          musicActiveVerseIdx = foundIdx;
+          highlightActiveMusicVerse(true);
+
+          if (musicGapFillMode || musicBlindMode) {
+            const activeLine = lines[foundIdx];
+            if (activeLine && (stagingDraft?.sourceTypeOverride === "music" || musicGapFillMode || musicBlindMode)) {
+              // Keep Bancada masked against spoilers when advancing verses in challenge mode
+              if (
+                !stagingDraft ||
+                stagingDraft.sourceTypeOverride === "music"
+              ) {
+                stageMusicVerseInWorkbench(musicCurrentTrack, activeLine, {
+                  verseIdx: foundIdx,
+                  forceReveal: false,
+                });
+              }
+            }
+          }
+
+          if (
+            musicGapFillMode &&
+            musicGapAutopauseChk &&
+            musicGapAutopauseChk.checked &&
+            !musicGapPausedVerses.has(foundIdx)
+          ) {
+            const verseEl = musicLyricsBoxEl?.querySelector(`.music-verse[data-verse-idx="${foundIdx}"]`);
+            const firstUnsolved = verseEl?.querySelector("input.music-gap-input:not(:disabled)");
+            if (firstUnsolved) {
+              musicGapPausedVerses.add(foundIdx);
+              musicAudioEl.pause();
+              firstUnsolved.focus();
+            }
+          }
+        }
+      });
+    }
+    if (musicSeekSlider && musicAudioEl) {
+      musicSeekSlider.addEventListener("input", () => {
+        musicAudioEl.currentTime = Number(musicSeekSlider.value || 0);
+      });
+    }
+    if (musicSpeedSelect && musicAudioEl) {
+      musicSpeedSelect.addEventListener("change", () => {
+        musicAudioEl.playbackRate = Number(musicSpeedSelect.value || 1);
+      });
+    }
+    if (musicBlindBtn) {
+      musicBlindBtn.addEventListener("click", () => {
+        musicBlindMode = !musicBlindMode;
+        musicBlindBtn.classList.toggle("active", musicBlindMode);
+        musicBlindBtn.setAttribute("aria-pressed", String(musicBlindMode));
+        if (musicLyricsBoxEl) musicLyricsBoxEl.classList.toggle("blind-mode", musicBlindMode);
+        if (stagingDraft && stagingDraft.sourceTypeOverride === "music") {
+          if (musicBlindMode) stagingDraft.challengeRevealed = false;
+          renderStagingWorkbench();
+        }
+      });
+    }
+    if (musicLoopBtn) {
+      musicLoopBtn.addEventListener("click", () => {
+        musicLoopActive = !musicLoopActive;
+        musicLoopBtn.classList.toggle("active", musicLoopActive);
+        musicLoopBtn.setAttribute("aria-pressed", String(musicLoopActive));
+        if (musicLoopActive && musicActiveVerseIdx < 0 && musicCurrentTrack?.lyrics_lines?.length) {
+          musicActiveVerseIdx = 0;
+          highlightActiveMusicVerse(true);
+        }
+      });
+    }
+    if (musicGapfillBtn) {
+      musicGapfillBtn.addEventListener("click", () => {
+        musicGapFillMode = !musicGapFillMode;
+        musicGapPausedVerses = new Set();
+        musicGapfillBtn.classList.toggle("active", musicGapFillMode);
+        musicGapfillBtn.setAttribute("aria-pressed", String(musicGapFillMode));
+        if (musicGapAutopauseWrap) {
+          musicGapAutopauseWrap.style.display = musicGapFillMode ? "inline-flex" : "none";
+        }
+        renderMusicLyrics();
+        if (stagingDraft && stagingDraft.sourceTypeOverride === "music") {
+          if (musicGapFillMode) stagingDraft.challengeRevealed = false;
+          renderStagingWorkbench();
+        }
+      });
+    }
+
+    // --- 1. Anti-Spoiler Helpers for Gap-Fill & Blind Mode ---
+    function getVersePendingGapCount(track, verseIdx) {
+      if (!track || !Array.isArray(track.lyrics_lines)) return 0;
+      const line = track.lyrics_lines[verseIdx];
+      if (!line) return 0;
+      const parts = String(line.text || "").split(/([a-zA-Z]+(?:['’-][a-zA-Z]+)*)/g);
+      let gapCursor = 0;
+      let pending = 0;
+      parts.forEach((part) => {
+        if (!part || !/^[a-zA-Z]+(?:['’-][a-zA-Z]+)*$/.test(part)) return;
+        const norm = normalizeExactWord(part.replace(/’/g, "'"));
+        if (!isWordKnown(norm) && norm.length >= 2) {
+          const gapKey = `${line.index}:${gapCursor}`;
+          gapCursor += 1;
+          if (!musicGapSolvedMap.get(gapKey)) {
+            pending += 1;
+          }
+        }
+      });
+      return pending;
+    }
+
+    function isStagingChallengeLocked() {
+      if (!stagingDraft || stagingDraft.sourceTypeOverride !== "music") return false;
+      if (stagingDraft.challengeRevealed) return false;
+      if (!musicGapFillMode && !musicBlindMode) return false;
+      if (musicBlindMode) return true;
+      if (musicGapFillMode) {
+        const pending = getVersePendingGapCount(musicCurrentTrack, stagingDraft.musicVerseIdx);
+        return pending > 0;
+      }
+      return false;
+    }
+
+    function playStagedMusicVerseAudio() {
+      if (stagingDraft && stagingDraft.musicClipUrl) {
+        try {
+          const a = new Audio(stagingDraft.musicClipUrl);
+          a.play().catch(() => {});
+          return;
+        } catch (_e) {
+          // fallback to musicAudioEl
+        }
+      }
+      const line =
+        stagingDraft?.musicVerseLine ||
+        (musicCurrentTrack?.lyrics_lines && musicCurrentTrack.lyrics_lines[stagingDraft?.musicVerseIdx]);
+      if (musicAudioEl && line) {
+        musicAudioEl.currentTime = Math.max(0, Number(line.start || 0));
+        musicAudioEl.play().catch(() => {});
+      }
+    }
+
+    // --- 2. Library Management (Delete, Archive, Cleanup, Collection Tags, Filters) ---
+    async function handleDeleteLibraryItem(itemType, itemId, title) {
+      const ok = window.confirm(
+        `Excluir "${title}" da biblioteca e apagar os arquivos físicos de cache vinculados?\n\nSuas palavras já marcadas como conhecidas e o histórico de cards enviados ao Anki serão preservados.`
+      );
+      if (!ok) return;
+      try {
+        const resp = await fetch(
+          `/api/library/item/${encodeURIComponent(itemType)}/${encodeURIComponent(itemId)}`,
+          { method: "DELETE" }
+        );
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok) throw new Error(data.detail || "Falha ao excluir item.");
+        if (itemType === "music") {
+          if (musicCurrentTrack && musicCurrentTrack.video_id === String(itemId)) {
+            musicCurrentTrack = null;
+            if (musicAudioEl) musicAudioEl.pause();
+            if (musicPlayerCardEl) musicPlayerCardEl.style.display = "none";
+          }
+          await fetchMusicLibrary();
+        } else {
+          if (currentTextId && String(currentTextId) === String(itemId)) {
+            currentTextId = null;
+            renderTextInReader("", []);
+          }
+          await fetchTexts();
+        }
+        const filesCount = Array.isArray(data.deleted_files) ? data.deleted_files.length : 0;
+        showToast(
+          filesCount > 0
+            ? `"${title}" excluído (${filesCount} arquivo(s) de cache removido(s)).`
+            : `"${title}" excluído com segurança.`,
+          "info"
+        );
+      } catch (err) {
+        showToast(err.message || "Erro ao excluir item da biblioteca.", "error");
+      }
+    }
+
+    async function handleToggleArchiveLibraryItem(itemType, itemId, nextStatus, title) {
+      try {
+        const resp = await fetch("/api/library/archive", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ item_type: itemType, item_id: itemId, status: nextStatus }),
+        });
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok) throw new Error(data.detail || "Falha ao atualizar status.");
+        if (itemType === "music") {
+          await fetchMusicLibrary();
+        } else {
+          await fetchTexts();
+        }
+        showToast(
+          nextStatus === "archived"
+            ? `✅ "${title}" movido para Arquivados.`
+            : `↩️ "${title}" reativado na biblioteca.`,
+          "success"
+        );
+      } catch (err) {
+        showToast(err.message || "Erro ao arquivar item.", "error");
+      }
+    }
+
+    // Collection Tag Modal
+    const libraryTagModalEl = document.getElementById("library-tag-modal");
+    const libraryTagItemTitleEl = document.getElementById("library-tag-item-title");
+    const libraryTagInputEl = document.getElementById("library-tag-input");
+    const libraryTagSuggestionsEl = document.getElementById("library-tag-suggestions");
+    const closeTagModalBtn = document.getElementById("close-tag-modal-btn");
+    const libraryTagSaveBtn = document.getElementById("library-tag-save-btn");
+    const libraryTagClearBtn = document.getElementById("library-tag-clear-btn");
+    let tagModalTarget = null;
+
+    function openLibraryTagModal(itemType, itemId, title, currentTag) {
+      tagModalTarget = { itemType, itemId, title };
+      if (libraryTagItemTitleEl) libraryTagItemTitleEl.textContent = title || "Item da biblioteca";
+      if (libraryTagInputEl) libraryTagInputEl.value = currentTag || "";
+      if (libraryTagSuggestionsEl) {
+        const existingTags = Array.from(
+          new Set(getUnifiedLibraryEntries().map((e) => e.collectionTag).filter(Boolean))
+        );
+        const suggestions = Array.from(new Set([...existingTags, "Friends S01", "HIMYM", "Artigos Tech"])).slice(0, 8);
+        libraryTagSuggestionsEl.innerHTML = suggestions
+          .map((t) => `<button type="button" class="library-filter-pill" data-tag-pick="${escapeHtml(t)}">${escapeHtml(t)}</button>`)
+          .join("");
+        libraryTagSuggestionsEl.querySelectorAll("[data-tag-pick]").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            if (libraryTagInputEl) libraryTagInputEl.value = btn.dataset.tagPick || "";
+          });
+        });
+      }
+      if (libraryTagModalEl) libraryTagModalEl.style.display = "flex";
+      if (libraryTagInputEl) libraryTagInputEl.focus();
+    }
+
+    async function saveLibraryCollectionTag(tagValue) {
+      if (!tagModalTarget) return;
+      try {
+        const resp = await fetch("/api/library/metadata", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            item_type: tagModalTarget.itemType,
+            item_id: tagModalTarget.itemId,
+            collection_tag: (tagValue || "").trim(),
+          }),
+        });
+        if (!resp.ok) throw new Error("Falha ao salvar coleção.");
+        if (libraryTagModalEl) libraryTagModalEl.style.display = "none";
+        if (tagModalTarget.itemType === "music") {
+          await fetchMusicLibrary();
+        } else {
+          await fetchTexts();
+        }
+        showToast(
+          (tagValue || "").trim()
+            ? `🏷️ Tag "${tagValue.trim()}" salva!`
+            : "Tag de coleção removida.",
+          "success"
+        );
+      } catch (err) {
+        showToast(err.message || "Erro ao salvar tag.", "error");
+      }
+    }
+
+    if (closeTagModalBtn) {
+      closeTagModalBtn.addEventListener("click", () => {
+        if (libraryTagModalEl) libraryTagModalEl.style.display = "none";
+      });
+    }
+    if (libraryTagSaveBtn) {
+      libraryTagSaveBtn.addEventListener("click", () => saveLibraryCollectionTag(libraryTagInputEl?.value || ""));
+    }
+    if (libraryTagClearBtn) {
+      libraryTagClearBtn.addEventListener("click", () => saveLibraryCollectionTag(""));
+    }
+    if (libraryTagInputEl) {
+      libraryTagInputEl.addEventListener("keydown", (ev) => {
+        if (ev.key === "Enter") {
+          ev.preventDefault();
+          saveLibraryCollectionTag(libraryTagInputEl.value || "");
+        }
+      });
+    }
+
+    // Quick Cleanup Modal
+    const libraryCleanupBtn = document.getElementById("library-cleanup-btn");
+    const libraryCleanupModalEl = document.getElementById("library-cleanup-modal");
+    const closeCleanupModalBtn = document.getElementById("close-cleanup-modal-btn");
+    const cleanupMasteredDescEl = document.getElementById("cleanup-mastered-desc");
+    const cleanupStaleDescEl = document.getElementById("cleanup-stale-desc");
+    const cleanupRunMasteredBtn = document.getElementById("cleanup-run-mastered-btn");
+    const cleanupRunStaleBtn = document.getElementById("cleanup-run-stale-btn");
+
+    async function refreshCleanupDryRunCounts() {
+      try {
+        const [r1, r2] = await Promise.all([
+          fetch("/api/library/cleanup", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ mode: "mastered_100", dry_run: true }),
+          }).then((r) => r.json()),
+          fetch("/api/library/cleanup", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ mode: "stale_30d", dry_run: true }),
+          }).then((r) => r.json()),
+        ]);
+        const c1 = Number(r1.total_deleted || 0);
+        const c2 = Number(r2.total_deleted || 0);
+        if (cleanupMasteredDescEl) {
+          cleanupMasteredDescEl.textContent =
+            c1 > 0
+              ? `${c1} item(ns) já atingiram 100% de compreensão lexical.`
+              : "Nenhum item com 100% de compreensão no momento.";
+        }
+        if (cleanupRunMasteredBtn) {
+          cleanupRunMasteredBtn.textContent = `🗑️ Limpar (${c1})`;
+          cleanupRunMasteredBtn.disabled = c1 === 0;
+        }
+        if (cleanupStaleDescEl) {
+          cleanupStaleDescEl.textContent =
+            c2 > 0
+              ? `${c2} item(ns) não são abertos há mais de 30 dias.`
+              : "Nenhum item inativo há mais de 30 dias.";
+        }
+        if (cleanupRunStaleBtn) {
+          cleanupRunStaleBtn.textContent = `🗑️ Limpar (${c2})`;
+          cleanupRunStaleBtn.disabled = c2 === 0;
+        }
+      } catch (_err) {
+        // ignore
+      }
+    }
+
+    async function executeLibraryCleanup(mode) {
+      const label =
+        mode === "mastered_100"
+          ? "todos os itens com 100% de compreensão lexical"
+          : "todos os itens não abertos há mais de 30 dias";
+      if (
+        !window.confirm(
+          `Confirmar exclusão em lote de ${label}?\n\nPalavras conhecidas e cards enviados ao Anki permanecem intactos.`
+        )
+      ) {
+        return;
+      }
+      try {
+        const resp = await fetch("/api/library/cleanup", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ mode, dry_run: false }),
+        });
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok) throw new Error(data.detail || "Erro na limpeza em lote.");
+        await Promise.all([fetchTexts(), fetchMusicLibrary(), refreshCleanupDryRunCounts()]);
+        showToast(
+          `🧹 Limpeza concluída: ${data.total_deleted || 0} item(ns) removido(s).`,
+          "success"
+        );
+      } catch (err) {
+        showToast(err.message || "Falha ao executar limpeza.", "error");
+      }
+    }
+
+    if (libraryCleanupBtn) {
+      libraryCleanupBtn.addEventListener("click", () => {
+        if (libraryCleanupModalEl) libraryCleanupModalEl.style.display = "flex";
+        refreshCleanupDryRunCounts();
+      });
+    }
+    if (closeCleanupModalBtn) {
+      closeCleanupModalBtn.addEventListener("click", () => {
+        if (libraryCleanupModalEl) libraryCleanupModalEl.style.display = "none";
+      });
+    }
+    if (cleanupRunMasteredBtn) {
+      cleanupRunMasteredBtn.addEventListener("click", () => executeLibraryCleanup("mastered_100"));
+    }
+    if (cleanupRunStaleBtn) {
+      cleanupRunStaleBtn.addEventListener("click", () => executeLibraryCleanup("stale_30d"));
+    }
+
+    // Library Filter & Sort Listeners
+    document.querySelectorAll("#library-type-filters [data-lib-type]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        libraryFilterType = btn.dataset.libType || "all";
+        document.querySelectorAll("#library-type-filters [data-lib-type]").forEach((b) =>
+          b.classList.toggle("active", b === btn)
+        );
+        renderLibraryList();
+      });
+    });
+    document.querySelectorAll("#library-status-filters [data-lib-status]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        libraryFilterStatus = btn.dataset.libStatus || "active";
+        document.querySelectorAll("#library-status-filters [data-lib-status]").forEach((b) =>
+          b.classList.toggle("active", b === btn)
+        );
+        renderLibraryList();
+      });
+    });
+    const libSortSel = document.getElementById("library-sort-select");
+    if (libSortSel) {
+      libSortSel.addEventListener("change", () => {
+        librarySortBy = libSortSel.value || "recent";
+        renderLibraryList();
+      });
+    }
+    const libCollSel = document.getElementById("library-collection-filter");
+    if (libCollSel) {
+      libCollSel.addEventListener("change", () => {
+        libraryFilterCollection = libCollSel.value || "";
+        renderLibraryList();
+      });
+    }
+
+    // --- 3. Reading Continuity Bookmark ("Continuar de onde parei") ---
+    const readerResumeBannerEl = document.getElementById("reader-resume-banner");
+    const readerResumeTextEl = document.getElementById("reader-resume-text");
+    const readerResumeBtn = document.getElementById("reader-resume-btn");
+    const readerResumeDismissBtn = document.getElementById("reader-resume-dismiss-btn");
+    let pendingResumeSentenceIndex = 0;
+    let textProgressDebounceTimer = null;
+    let lastSavedTextProgressKey = "";
+
+    function showReaderResumeBanner(savedIndex) {
+      pendingResumeSentenceIndex = Math.max(0, Number(savedIndex || 0));
+      if (!readerResumeBannerEl) return;
+      if (pendingResumeSentenceIndex > 0) {
+        const humanNum = pendingResumeSentenceIndex + 1;
+        if (readerResumeTextEl) {
+          readerResumeTextEl.textContent = `Você parou na frase #${humanNum} deste documento.`;
+        }
+        if (readerResumeBtn) {
+          readerResumeBtn.textContent = `📍 Continuar de onde parei (Frase #${humanNum})`;
+        }
+        readerResumeBannerEl.style.display = "flex";
+      } else {
+        readerResumeBannerEl.style.display = "none";
+      }
+    }
+
+    function jumpToSavedSentenceIndex() {
+      const target = readerEl?.querySelector(
+        `.sentence[data-sentence-index="${pendingResumeSentenceIndex}"]`
+      );
+      if (target) {
+        target.scrollIntoView({ behavior: "smooth", block: "center" });
+        target.classList.add("resume-highlight");
+        setTimeout(() => target.classList.remove("resume-highlight"), 2600);
+      }
+      if (readerResumeBannerEl) readerResumeBannerEl.style.display = "none";
+    }
+
+    if (readerResumeBtn) {
+      readerResumeBtn.addEventListener("click", jumpToSavedSentenceIndex);
+    }
+    if (readerResumeDismissBtn) {
+      readerResumeDismissBtn.addEventListener("click", () => {
+        if (readerResumeBannerEl) readerResumeBannerEl.style.display = "none";
+      });
+    }
+
+    function scheduleTextScrollProgressSave(sentenceIdx) {
+      if (!currentTextId || !Number.isFinite(sentenceIdx) || sentenceIdx < 0) return;
+      const key = `${currentTextId}:${sentenceIdx}`;
+      if (key === lastSavedTextProgressKey) return;
+      if (textProgressDebounceTimer) clearTimeout(textProgressDebounceTimer);
+      const targetTextId = currentTextId;
+      textProgressDebounceTimer = setTimeout(async () => {
+        textProgressDebounceTimer = null;
+        if (currentTextId !== targetTextId) return;
+        lastSavedTextProgressKey = key;
+        try {
+          await fetch("/api/library/metadata", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              item_type: "text",
+              item_id: targetTextId,
+              last_scroll_index: sentenceIdx,
+            }),
+          });
+          const localRec = libraryTexts.find((t) => Number(t.id) === Number(targetTextId));
+          if (localRec) {
+            localRec.last_scroll_index = sentenceIdx;
+          }
+        } catch (_err) {
+          // silent debounce save
+        }
+      }, 1500);
+    }
+
+    function handleReaderWindowScrollProgress() {
+      if (!currentTextId || musicWorkspaceOpen || !readerEl) return;
+      const sentences = readerEl.querySelectorAll(".sentence[data-sentence-index]");
+      if (!sentences.length) return;
+      const topThreshold = 140;
+      for (let i = 0; i < sentences.length; i++) {
+        const rect = sentences[i].getBoundingClientRect();
+        if (rect.bottom > topThreshold && rect.top < window.innerHeight) {
+          const idx = Number(sentences[i].dataset.sentenceIndex);
+          if (Number.isFinite(idx) && idx > 0) {
+            scheduleTextScrollProgressSave(idx);
+          }
+          break;
+        }
+      }
+    }
+
+    // --- 4. Focus / Cinema Mode (Shortcut: F) ---
+    const readerFocusModeBtn = document.getElementById("reader-focus-mode-btn");
+    const musicFocusModeBtn = document.getElementById("music-focus-mode-btn");
+    const focusOpenDrawerBtn = document.getElementById("focus-open-drawer-btn");
+    const focusExitBtn = document.getElementById("focus-exit-btn");
+    const focusDrawerCloseBtn = document.getElementById("focus-drawer-close-btn");
+    const focusDrawerBackdropEl = document.getElementById("focus-drawer-backdrop");
+    let isFocusModeActive = false;
+
+    function syncFocusFloatingDrawerBadge() {
+      if (!focusOpenDrawerBtn) return;
+      if (stagingDraft && stagingDraft.term && !isStagingChallengeLocked()) {
+        const shortTerm =
+          stagingDraft.term.length > 22
+            ? stagingDraft.term.slice(0, 22) + "…"
+            : stagingDraft.term;
+        focusOpenDrawerBtn.textContent = `⚡ Bancada: ${shortTerm}`;
+      } else {
+        focusOpenDrawerBtn.textContent = "⚡ Abrir Bancada";
+      }
+    }
+
+    function toggleFocusDrawer(forceState = null) {
+      if (!isFocusModeActive) return;
+      const next =
+        forceState === null
+          ? !document.body.classList.contains("focus-drawer-open")
+          : Boolean(forceState);
+      document.body.classList.toggle("focus-drawer-open", next);
+    }
+
+    function toggleFocusMode(forceState = null) {
+      isFocusModeActive = forceState === null ? !isFocusModeActive : Boolean(forceState);
+      document.body.classList.toggle("focus-mode", isFocusModeActive);
+      if (!isFocusModeActive) {
+        document.body.classList.remove("focus-drawer-open");
+      }
+      if (readerFocusModeBtn) {
+        readerFocusModeBtn.classList.toggle("active", isFocusModeActive);
+        readerFocusModeBtn.textContent = isFocusModeActive ? "✕ Sair do Foco" : "🎬 Modo Foco";
+      }
+      if (musicFocusModeBtn) {
+        musicFocusModeBtn.classList.toggle("active", isFocusModeActive);
+        musicFocusModeBtn.setAttribute("aria-pressed", String(isFocusModeActive));
+        musicFocusModeBtn.textContent = isFocusModeActive ? "✕ Sair do Foco" : "🎬 Modo Foco";
+      }
+      syncFocusFloatingDrawerBadge();
+    }
+
+    if (readerFocusModeBtn) {
+      readerFocusModeBtn.addEventListener("click", () => toggleFocusMode(null));
+    }
+    if (musicFocusModeBtn) {
+      musicFocusModeBtn.addEventListener("click", () => toggleFocusMode(null));
+    }
+    if (focusOpenDrawerBtn) {
+      focusOpenDrawerBtn.addEventListener("click", () => toggleFocusDrawer(null));
+    }
+    if (focusExitBtn) {
+      focusExitBtn.addEventListener("click", () => toggleFocusMode(false));
+    }
+    if (focusDrawerCloseBtn) {
+      focusDrawerCloseBtn.addEventListener("click", () => toggleFocusDrawer(false));
+    }
+    if (focusDrawerBackdropEl) {
+      focusDrawerBackdropEl.addEventListener("click", () => toggleFocusDrawer(false));
+    }
+
+    document.addEventListener("keydown", (ev) => {
+      const tag = (ev.target && ev.target.tagName ? ev.target.tagName : "").toLowerCase();
+      const inEditable =
+        tag === "input" ||
+        tag === "textarea" ||
+        tag === "select" ||
+        (ev.target && ev.target.isContentEditable);
+
+      if (ev.key === "Escape") {
+        if (document.body.classList.contains("focus-drawer-open")) {
+          toggleFocusDrawer(false);
+          return;
+        }
+        if (isFocusModeActive) {
+          toggleFocusMode(false);
+          return;
+        }
+        if (libraryCleanupModalEl && libraryCleanupModalEl.style.display !== "none") {
+          libraryCleanupModalEl.style.display = "none";
+        }
+        if (libraryTagModalEl && libraryTagModalEl.style.display !== "none") {
+          libraryTagModalEl.style.display = "none";
+        }
+        if (goalsModalEl && goalsModalEl.style.display !== "none") {
+          goalsModalEl.style.display = "none";
+        }
+        return;
+      }
+
+      if (inEditable || ev.ctrlKey || ev.altKey || ev.metaKey) return;
+      if (ev.key === "f" || ev.key === "F") {
+        const anyModalOpen = Array.from(document.querySelectorAll(".modal-overlay")).some(
+          (m) => m.style.display && m.style.display !== "none"
+        );
+        if (anyModalOpen) return;
+        ev.preventDefault();
+        toggleFocusMode(null);
+      }
+    });
+
+    // --- 5. Configurable Daily Goals & 14-Day Consistency + Immersion Tracker ---
+    const dailyGoalsPillBtn = document.getElementById("daily-goals-pill");
+    const goalCardsTodayEl = document.getElementById("goal-cards-today");
+    const goalCardsTargetEl = document.getElementById("goal-cards-target");
+    const goalMinsTodayEl = document.getElementById("goal-mins-today");
+    const goalMinsTargetEl = document.getElementById("goal-mins-target");
+    const goalsModalEl = document.getElementById("goals-modal");
+    const closeGoalsModalBtn = document.getElementById("close-goals-modal-btn");
+    const goalsCardsInput = document.getElementById("goals-cards-input");
+    const goalsMinsInput = document.getElementById("goals-mins-input");
+    const goalsSaveBtn = document.getElementById("goals-save-btn");
+    const goalsModalCardsTextEl = document.getElementById("goals-modal-cards-text");
+    const goalsModalMinsTextEl = document.getElementById("goals-modal-mins-text");
+    const goalsModalCardsBarEl = document.getElementById("goals-modal-cards-bar");
+    const goalsModalMinsBarEl = document.getElementById("goals-modal-mins-bar");
+    const goalsStreakBadgeEl = document.getElementById("goals-streak-badge");
+    const goalsCalendarGridEl = document.getElementById("goals-calendar-grid");
+
+    let latestDailyGoalsData = null;
+    let lastImmersionActivityAt = Date.now();
+
+    function markImmersionActivity() {
+      lastImmersionActivityAt = Date.now();
+    }
+
+    ["click", "keydown", "scroll", "pointerdown"].forEach((evtName) => {
+      window.addEventListener(evtName, markImmersionActivity, { passive: true });
+    });
+
+    function renderDailyGoalsUI(data) {
+      if (!data) return;
+      latestDailyGoalsData = data;
+      const today = data.today || {};
+      const cToday = Number(today.cards_count || 0);
+      const cGoal = Number(data.daily_cards_goal || 10);
+      const mToday = Number(today.immersion_minutes || 0);
+      const mGoal = Number(data.daily_minutes_goal || 15);
+
+      if (goalCardsTodayEl) goalCardsTodayEl.textContent = String(cToday);
+      if (goalCardsTargetEl) goalCardsTargetEl.textContent = String(cGoal);
+      if (goalMinsTodayEl) goalMinsTodayEl.textContent = String(mToday);
+      if (goalMinsTargetEl) goalMinsTargetEl.textContent = String(mGoal);
+      if (dailyGoalsPillBtn) {
+        dailyGoalsPillBtn.classList.toggle("goal-met", Boolean(today.goal_met));
+      }
+
+      if (goalsModalCardsTextEl) goalsModalCardsTextEl.textContent = `${cToday} / ${cGoal}`;
+      if (goalsModalMinsTextEl) goalsModalMinsTextEl.textContent = `${mToday} / ${mGoal} min`;
+      if (goalsModalCardsBarEl) {
+        const pctC = Math.min(100, Math.round((cToday / Math.max(1, cGoal)) * 100));
+        goalsModalCardsBarEl.style.width = `${pctC}%`;
+        goalsModalCardsBarEl.classList.toggle("done", cToday >= cGoal);
+      }
+      if (goalsModalMinsBarEl) {
+        const pctM = Math.min(100, Math.round((mToday / Math.max(1, mGoal)) * 100));
+        goalsModalMinsBarEl.style.width = `${pctM}%`;
+        goalsModalMinsBarEl.classList.toggle("done", mToday >= mGoal);
+      }
+      if (goalsStreakBadgeEl) {
+        const st = Number(data.streak_days || 0);
+        goalsStreakBadgeEl.textContent = `🔥 ${st} ${st === 1 ? "dia seguido" : "dias seguidos"}`;
+      }
+      if (goalsCalendarGridEl && Array.isArray(data.history_14d)) {
+        goalsCalendarGridEl.innerHTML = data.history_14d
+          .map((d) => {
+            const cls = d.goal_met ? "met" : d.any_activity ? "partial" : "";
+            const todayCls = d.is_today ? "today" : "";
+            const tip = `${d.label} (${d.weekday}): ${d.cards_count}/${cGoal} cards · ${d.immersion_minutes}/${mGoal} min`;
+            return `
+              <div class="goals-day-cell ${cls} ${todayCls}" title="${escapeHtml(tip)}">
+                <span style="font-size:10px;color:var(--text-muted);">${escapeHtml(d.weekday)}</span>
+                <strong style="font-size:11px;">${escapeHtml(d.label)}</strong>
+                <span style="font-size:10px;">${d.cards_count}c · ${d.immersion_minutes}m</span>
+              </div>
+            `;
+          })
+          .join("");
+      }
+    }
+
+    async function fetchDailyGoals() {
+      try {
+        const resp = await fetch("/api/goals");
+        if (!resp.ok) return;
+        const data = await resp.json();
+        renderDailyGoalsUI(data);
+      } catch (_err) {
+        // silent
+      }
+    }
+
+    if (dailyGoalsPillBtn) {
+      dailyGoalsPillBtn.addEventListener("click", async () => {
+        await fetchDailyGoals();
+        if (latestDailyGoalsData) {
+          if (goalsCardsInput) goalsCardsInput.value = String(latestDailyGoalsData.daily_cards_goal || 10);
+          if (goalsMinsInput) goalsMinsInput.value = String(latestDailyGoalsData.daily_minutes_goal || 15);
+        }
+        if (goalsModalEl) goalsModalEl.style.display = "flex";
+      });
+    }
+    if (closeGoalsModalBtn) {
+      closeGoalsModalBtn.addEventListener("click", () => {
+        if (goalsModalEl) goalsModalEl.style.display = "none";
+      });
+    }
+    if (goalsSaveBtn) {
+      goalsSaveBtn.addEventListener("click", async () => {
+        const cGoal = Math.max(1, Math.min(500, parseInt(goalsCardsInput?.value || "10", 10) || 10));
+        const mGoal = Math.max(1, Math.min(600, parseInt(goalsMinsInput?.value || "15", 10) || 15));
+        try {
+          const resp = await fetch("/api/goals", {
+            method: "PUT",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ daily_cards_goal: cGoal, daily_minutes_goal: mGoal }),
+          });
+          const data = await resp.json().catch(() => ({}));
+          if (!resp.ok) throw new Error(data.detail || "Erro ao salvar metas.");
+          renderDailyGoalsUI(data);
+          showToast(`🎯 Metas atualizadas: ${cGoal} cards e ${mGoal} min/dia!`, "success");
+        } catch (err) {
+          showToast(err.message || "Erro ao salvar metas.", "error");
+        }
+      });
+    }
+
+    // Automatic Immersion Heartbeat every 30s while actively studying or listening
+    setInterval(async () => {
+      const musicPlaying = Boolean(musicAudioEl && !musicAudioEl.paused);
+      const ttsPlaying = Boolean(typeof readAlongAudio !== "undefined" && readAlongAudio && !readAlongAudio.paused);
+      const recentlyActive = Date.now() - lastImmersionActivityAt < 45000;
+      const isVisible = document.visibilityState === "visible";
+      if ((isVisible && recentlyActive) || musicPlaying || ttsPlaying) {
+        try {
+          const resp = await fetch("/api/goals/heartbeat", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ seconds: 30, activity_type: musicPlaying ? "music" : "reading" }),
+          });
+          if (resp.ok) {
+            const hb = await resp.json();
+            if (hb && hb.today) {
+              if (latestDailyGoalsData) {
+                latestDailyGoalsData.today = hb.today;
+                latestDailyGoalsData.streak_days = hb.streak_days;
+                renderDailyGoalsUI(latestDailyGoalsData);
+              } else {
+                fetchDailyGoals();
+              }
+            }
+          }
+        } catch (_err) {
+          // silent heartbeat
+        }
+      }
+    }, 30000);
+
+    // Keep sticky right sidebar offset synced with sticky header height
+    (() => {
+      const hdr = document.querySelector("header");
+      if (!hdr) return;
+      const syncStickyTop = () => {
+        const h = Math.ceil(hdr.getBoundingClientRect().height || 0);
+        const topPx = h > 0 ? h + 12 : 16;
+        document.documentElement.style.setProperty("--sticky-top", `${topPx}px`);
+      };
+      syncStickyTop();
+      if (typeof ResizeObserver === "function") {
+        new ResizeObserver(syncStickyTop).observe(hdr);
+      }
+      window.addEventListener("resize", syncStickyTop);
+    })();
+
     // Initial load
     renderStagingWorkbench();
     fetchDecks();
     fetchItems();
     fetchTexts();
+    fetchMusicLibrary();
     fetchStats();
+    fetchDailyGoals();
     fetchLexicalProfile(false);
     fetchAutostartState();
   </script>

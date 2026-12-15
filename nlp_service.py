@@ -417,6 +417,71 @@ _DEPENDENT_PREPOSITIONS = {
     "over", "up", "out", "off", "by", "against", "through", "upon", "after",
 }
 
+# Curated EN -> PT false friends (falsos cognatos) dictionary
+FALSE_FRIENDS_EN_PT: dict[str, str] = {
+    "actually": "'na verdade', não 'atualmente' (currently)",
+    "eventually": "'por fim / finalmente', não 'eventualmente' (occasionally)",
+    "pretend": "'fingir', não 'pretender' (intend)",
+    "push": "'empurrar', não 'puxar' (pull)",
+    "pull": "'puxar', não 'pular' (jump)",
+    "fabric": "'tecido', não 'fábrica' (factory)",
+    "exit": "'saída', não 'êxito' (success)",
+    "library": "'biblioteca', não 'livraria' (bookstore)",
+    "parents": "'pais (pai e mãe)', não 'parentes' (relatives)",
+    "parent": "'pai ou mãe', não 'parente' (relative)",
+    "attend": "'comparecer / frequentar', não 'atender' (answer / serve)",
+    "intoxicated": "'embriagado', não 'intoxicado por alimento' (food poisoned)",
+    "sensible": "'sensato / razoável', não 'sensível' (sensitive)",
+    "sensitive": "'sensível', não 'sensato' (sensible)",
+    "resume": "'retomar' (verbo) ou 'currículo' (subst.), não 'resumir' (summarize)",
+    "data": "'dados', não 'data de calendário' (date)",
+    "support": "'apoiar / sustentar', não 'suportar/aguentar' (stand / bear)",
+    "comprehensive": "'abrangente / completo', não 'compreensivo' (understanding)",
+    "prejudice": "'preconceito', não 'prejuízo financeiro' (loss / damage)",
+    "realize": "'perceber / dar-se conta', não 'realizar/executar' (carry out / achieve)",
+    "notice": "'perceber / notar / aviso', não 'notícia' (news)",
+    "mayor": "'prefeito', não 'maior' (bigger)",
+    "collar": "'gola / coleira', não 'colar' (necklace)",
+    "balcony": "'sacada / varanda', não 'balcão' (counter)",
+    "cafeteria": "'refeitório', não 'cafeteria' (coffee shop)",
+    "college": "'faculdade', não 'colégio' (high school)",
+    "costume": "'fantasia / traje', não 'costume/hábito' (custom / habit)",
+    "novel": "'romance (livro)', não 'novela' (soap opera)",
+    "policy": "'política / diretriz / apólice', não 'polícia' (police)",
+    "record": "'gravar / registro / disco', não 'recordar' (remember)",
+    "tax": "'imposto', não 'taxa de serviço' (fee)",
+    "turn": "'vez / virar', não 'turno de trabalho' (shift)",
+}
+
+
+def detect_false_friend(term: str, lemma: str = "") -> str:
+    """Return a Portuguese warning string if term/lemma matches a known EN->PT false friend."""
+    candidates: list[str] = []
+    for raw in (term, lemma):
+        cleaned = re.sub(r"^[^a-zA-Z'-]+|[^a-zA-Z'-]+$", "", (raw or "").strip().lower())
+        if cleaned and cleaned not in candidates:
+            candidates.append(cleaned)
+        for tok in (raw or "").strip().lower().split():
+            tok_c = re.sub(r"^[^a-zA-Z'-]+|[^a-zA-Z'-]+$", "", tok)
+            if tok_c and tok_c not in candidates:
+                candidates.append(tok_c)
+
+    for cand in candidates:
+        if cand in FALSE_FRIENDS_EN_PT:
+            return f"⚠️ Falso cognato: '{cand}' significa {FALSE_FRIENDS_EN_PT[cand]}"
+        # Also check simple plural/inflected forms (e.g. taxes, pretends, realized, notices)
+        for base, explanation in FALSE_FRIENDS_EN_PT.items():
+            if len(base) >= 4 and (
+                cand == f"{base}s"
+                or cand == f"{base}es"
+                or cand == f"{base}ed"
+                or cand == f"{base}d"
+                or cand == f"{base}ing"
+                or (base.endswith("e") and cand == f"{base[:-1]}ing")
+            ):
+                return f"⚠️ Falso cognato: '{cand}' (de '{base}') significa {explanation}"
+    return ""
+
 
 async def get_collocations(term: str, lemma: str = "", limit: int = 4) -> list[str]:
     """
@@ -605,6 +670,7 @@ async def lookup_term_context(
             examples = await fetch_tatoeba_examples(clean_term, limit=safe_limit)
 
     collocations = await get_collocations(clean_term, lemma, limit=4)
+    false_friend_warning = detect_false_friend(clean_term, lemma)
 
     return {
         "term": clean_term,
@@ -616,4 +682,5 @@ async def lookup_term_context(
         "source": source,
         "examples": examples,
         "collocations": collocations,
+        "false_friend_warning": false_friend_warning,
     }

@@ -5,6 +5,28 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>sentence miner</title>
   <style>
+    :root {
+      --sm-bg: #f8fafc;
+      --sm-surface: #ffffff;
+      --sm-surface-alt: #f1f5f9;
+      --sm-text: #0f172a;
+      --sm-text-muted: #64748b;
+      --sm-border: #e2e8f0;
+      --sm-border-strong: #cbd5e1;
+      --sm-accent: #DF7337;
+    }
+
+    [data-theme="dark"] {
+      --sm-bg: #0f172a;
+      --sm-surface: #1e293b;
+      --sm-surface-alt: #162033;
+      --sm-text: #f8fafc;
+      --sm-text-muted: #94a3b8;
+      --sm-border: #334155;
+      --sm-border-strong: #475569;
+      --sm-accent: #DF7337;
+    }
+
     * {
       box-sizing: border-box;
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
@@ -12,76 +34,127 @@
 
     body {
       margin: 0;
-      width: 316px;
-      background: #f8fafc;
-      color: #0f172a;
-      padding: 14px;
+      width: 356px;
+      background: var(--sm-bg);
+      color: var(--sm-text);
+      padding: 13px;
+      transition: background 0.15s ease, color 0.15s ease;
     }
 
     .header {
       display: flex;
       align-items: center;
       justify-content: space-between;
-      margin-bottom: 12px;
+      gap: 8px;
+      margin-bottom: 10px;
     }
 
     .brand {
       display: flex;
       align-items: center;
-      gap: 9px;
+      gap: 8px;
     }
 
     .brand-icon {
-      width: 32px;
-      height: 32px;
+      width: 30px;
+      height: 30px;
       display: grid;
       place-items: center;
       flex-shrink: 0;
     }
 
     .brand-icon svg {
-      width: 32px;
-      height: 32px;
+      width: 30px;
+      height: 30px;
       display: block;
     }
 
     .brand h1 {
       margin: 0;
-      font-size: 15px;
+      font-size: 14.5px;
       font-weight: 800;
       letter-spacing: -0.02em;
-      color: #1a202c;
+      color: var(--sm-text);
     }
 
     .brand p {
       margin: 1px 0 0;
-      font-size: 10.5px;
-      color: #64748b;
+      font-size: 10px;
+      color: var(--sm-text-muted);
+    }
+
+    .goal-pill {
+      font-size: 11px;
+      font-weight: 700;
+      padding: 3px 8px;
+      border-radius: 999px;
+      background: rgba(223, 115, 55, 0.14);
+      color: var(--sm-accent);
+      border: 1px solid rgba(223, 115, 55, 0.5);
+      white-space: nowrap;
+    }
+
+    .goal-pill.met {
+      background: rgba(16, 185, 129, 0.16);
+      color: #10b981;
+      border-color: rgba(16, 185, 129, 0.5);
+    }
+
+    /* 3-State Theme Selector (Auto / Light / Dark) */
+    .theme-segmented {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 3px;
+      background: var(--sm-surface-alt);
+      border: 1px solid var(--sm-border);
+      border-radius: 9px;
+      padding: 3px;
+      margin-bottom: 10px;
+    }
+
+    .theme-btn {
+      background: transparent;
+      color: var(--sm-text-muted);
+      border: 1px solid transparent;
+      border-radius: 7px;
+      padding: 5px 4px;
+      font-size: 11px;
+      font-weight: 700;
+      cursor: pointer;
+      transition: all 0.12s ease;
+    }
+
+    .theme-btn.active {
+      background: var(--sm-surface);
+      color: var(--sm-text);
+      border-color: var(--sm-accent);
+      box-shadow: 0 1px 3px rgba(0, 0, 0, 0.12);
     }
 
     .status-card {
-      background: #ffffff;
-      border: 1px solid #e2e8f0;
+      background: var(--sm-surface);
+      border: 1px solid var(--sm-border);
       border-radius: 10px;
-      padding: 10px 12px;
+      padding: 8px 10px;
       display: flex;
       align-items: center;
       justify-content: space-between;
       gap: 8px;
-      margin-bottom: 12px;
+      margin-bottom: 10px;
     }
 
     .status-left {
       display: flex;
       align-items: center;
-      gap: 8px;
-      font-size: 12.5px;
+      gap: 7px;
+      font-size: 11.8px;
       font-weight: 600;
+      line-height: 1.3;
     }
 
     .dot {
-      width: 10px;
-      height: 10px;
+      width: 9px;
+      height: 9px;
       border-radius: 999px;
       background: #94a3b8;
       flex-shrink: 0;
@@ -89,128 +162,272 @@
 
     .dot.online {
       background: #10b981;
-      box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.2);
+      box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.22);
     }
 
     .dot.offline {
-      background: #ef4444;
-      box-shadow: 0 0 0 3px rgba(239, 68, 68, 0.2);
+      background: #f59e0b;
+      box-shadow: 0 0 0 3px rgba(245, 158, 11, 0.22);
     }
 
     .btn-refresh {
-      background: #f1f5f9;
-      color: #334155;
-      border: 1px solid #cbd5e1;
+      background: var(--sm-surface-alt);
+      color: var(--sm-text);
+      border: 1px solid var(--sm-border-strong);
       border-radius: 7px;
       padding: 4px 8px;
       font-size: 11px;
-      font-weight: 600;
+      font-weight: 700;
       cursor: pointer;
-    }
-
-    .btn-refresh:hover {
-      background: #e2e8f0;
+      flex-shrink: 0;
     }
 
     .section-label {
-      font-size: 10.5px;
-      font-weight: 700;
+      font-size: 10px;
+      font-weight: 800;
       text-transform: uppercase;
       letter-spacing: 0.04em;
-      color: #64748b;
-      margin-bottom: 6px;
+      color: var(--sm-text-muted);
+      margin-bottom: 5px;
     }
 
     .mode-toggle {
       display: grid;
       grid-template-columns: 1fr 1fr;
       gap: 4px;
-      background: #f1f5f9;
-      border: 1px solid #cbd5e1;
+      background: var(--sm-surface-alt);
+      border: 1px solid var(--sm-border);
       border-radius: 9px;
       padding: 3px;
-      margin-bottom: 12px;
+      margin-bottom: 10px;
     }
 
     .mode-btn {
       background: transparent;
-      color: #475569;
+      color: var(--sm-text-muted);
       border: 1px solid transparent;
       border-radius: 7px;
-      padding: 7px 6px;
-      font-size: 11.5px;
+      padding: 6px 6px;
+      font-size: 11px;
       font-weight: 700;
       cursor: pointer;
     }
 
     .mode-btn.active {
-      background: #ffffff;
-      color: #1a202c;
-      border-color: #cbd5e1;
-      box-shadow: 0 1px 4px rgba(15, 23, 42, 0.1);
+      background: var(--sm-surface);
+      color: var(--sm-text);
+      border-color: var(--sm-border-strong);
     }
 
     .mode-btn.active.mono {
-      background: #1a202c;
-      color: #f5f3ee;
-      border-color: #1a202c;
+      background: #DF7337;
+      color: #ffffff;
+      border-color: #DF7337;
     }
 
     .toggle-row {
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 10px;
-      background: #ffffff;
-      border: 1px solid #e2e8f0;
+      gap: 8px;
+      background: var(--sm-surface);
+      border: 1px solid var(--sm-border);
       border-radius: 10px;
-      padding: 9px 11px;
-      margin-bottom: 12px;
+      padding: 8px 10px;
+      margin-bottom: 7px;
       cursor: pointer;
     }
 
+    .toggle-row.featured {
+      border-color: rgba(223, 115, 55, 0.65);
+    }
+
     .toggle-label {
-      font-size: 12px;
+      font-size: 11.8px;
       font-weight: 600;
-      color: #1e293b;
+      color: var(--sm-text);
       line-height: 1.3;
     }
 
     .toggle-sub {
       display: block;
-      font-size: 10.5px;
+      font-size: 10px;
       font-weight: 400;
-      color: #64748b;
+      color: var(--sm-text-muted);
       margin-top: 2px;
     }
 
     .toggle-checkbox {
-      width: 17px;
-      height: 17px;
+      width: 16px;
+      height: 16px;
       accent-color: #df7337;
       cursor: pointer;
       flex-shrink: 0;
     }
 
-    .hint {
-      font-size: 11.5px;
-      color: #475569;
-      background: #ffffff;
-      border: 1px solid #e2e8f0;
-      border-radius: 8px;
-      padding: 8px 10px;
-      line-height: 1.45;
-      margin-bottom: 10px;
+    .shortcuts-strip {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 5px;
+      background: var(--sm-surface);
+      border: 1px solid var(--sm-border);
+      border-radius: 9px;
+      padding: 6px 8px;
+      margin-bottom: 8px;
+      font-size: 10.5px;
+      color: var(--sm-text-muted);
+      align-items: center;
     }
 
-    .hint kbd {
-      background: #f1f5f9;
-      border: 1px solid #cbd5e1;
+    .shortcuts-strip kbd {
+      background: #df7337;
+      color: #ffffff;
       border-radius: 4px;
-      padding: 0 4px;
-      font-size: 10.5px;
+      padding: 0 5px;
+      font-size: 10px;
+      font-weight: 800;
+      margin-right: 2px;
+    }
+
+    .action-btn {
+      width: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      background: var(--sm-surface);
+      color: var(--sm-text);
+      border: 1.5px solid var(--sm-border-strong);
+      border-radius: 9px;
+      padding: 8px 10px;
+      font-size: 12px;
       font-weight: 700;
-      color: #1e293b;
+      cursor: pointer;
+      margin-bottom: 8px;
+    }
+
+    .action-btn:hover:not(:disabled) {
+      border-color: #df7337;
+    }
+
+    .action-btn:disabled {
+      opacity: 0.65;
+      cursor: wait;
+    }
+
+    .action-feedback {
+      display: none;
+      font-size: 11px;
+      font-weight: 600;
+      padding: 6px 8px;
+      border-radius: 8px;
+      margin-bottom: 8px;
+      line-height: 1.35;
+    }
+
+    .action-feedback.success {
+      display: block;
+      background: rgba(16, 185, 129, 0.14);
+      color: #10b981;
+      border: 1px solid rgba(16, 185, 129, 0.45);
+    }
+
+    .action-feedback.error {
+      display: block;
+      background: rgba(239, 68, 68, 0.14);
+      color: #ef4444;
+      border: 1px solid rgba(239, 68, 68, 0.45);
+    }
+
+    .quiz-card {
+      background: var(--sm-surface);
+      border: 1px solid var(--sm-border);
+      border-radius: 10px;
+      padding: 9px 10px;
+      margin-bottom: 9px;
+    }
+
+    .quiz-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      margin-bottom: 6px;
+    }
+
+    .quiz-nav {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      font-size: 10.5px;
+      color: var(--sm-text-muted);
+      font-weight: 700;
+    }
+
+    .quiz-nav-btn {
+      background: var(--sm-surface-alt);
+      border: 1px solid var(--sm-border-strong);
+      border-radius: 5px;
+      width: 22px;
+      height: 20px;
+      font-size: 11px;
+      font-weight: 700;
+      color: var(--sm-text);
+      cursor: pointer;
+      padding: 0;
+    }
+
+    .quiz-prompt {
+      font-size: 12px;
+      line-height: 1.42;
+      color: var(--sm-text);
+      background: var(--sm-surface-alt);
+      border: 1px solid var(--sm-border);
+      border-radius: 7px;
+      padding: 7px 8px;
+      margin-bottom: 6px;
+    }
+
+    .quiz-gap {
+      color: #df7337;
+      font-weight: 800;
+    }
+
+    .quiz-sub {
+      font-size: 11px;
+      color: var(--sm-text-muted);
+      margin-bottom: 6px;
+    }
+
+    .quiz-answer-box {
+      display: none;
+      background: rgba(16, 185, 129, 0.14);
+      border: 1px solid rgba(16, 185, 129, 0.45);
+      border-radius: 7px;
+      padding: 7px 8px;
+      margin-bottom: 6px;
+      font-size: 11.5px;
+      color: var(--sm-text);
+      line-height: 1.38;
+    }
+
+    .quiz-reveal-btn {
+      width: 100%;
+      background: rgba(223, 115, 55, 0.14);
+      color: var(--sm-accent);
+      border: 1px solid rgba(223, 115, 55, 0.5);
+      border-radius: 7px;
+      padding: 5px 8px;
+      font-size: 11.5px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+
+    .quiz-empty {
+      font-size: 11px;
+      color: var(--sm-text-muted);
+      text-align: center;
+      padding: 4px 0;
     }
 
     .open-link {
@@ -226,7 +443,7 @@
     }
 
     .open-link:hover {
-      background: #c85f25;
+      filter: brightness(1.06);
     }
   </style>
 </head>
@@ -248,6 +465,14 @@
         <p>mine sentences. learn any language.</p>
       </div>
     </div>
+    <span id="daily-goal-pill" class="goal-pill" title="Progresso da meta diária de cards">🎯 —</span>
+  </div>
+
+  <!-- 3-State Theme Selector -->
+  <div class="theme-segmented" role="radiogroup" aria-label="Tema da extensão e overlay">
+    <button type="button" class="theme-btn" data-theme-mode="auto">🌓 Auto</button>
+    <button type="button" class="theme-btn" data-theme-mode="light">☀️ Claro</button>
+    <button type="button" class="theme-btn" data-theme-mode="dark">🌙 Escuro</button>
   </div>
 
   <div class="status-card">
@@ -255,7 +480,31 @@
       <span id="status-dot" class="dot"></span>
       <span id="status-text">Verificando conexão...</span>
     </div>
-    <button id="refresh-status-btn" type="button" class="btn-refresh">↻</button>
+    <button id="refresh-status-btn" type="button" class="btn-refresh" title="Atualizar conexão e sincronizar fila offline">↻</button>
+  </div>
+
+  <label class="toggle-row featured" for="overlay-enabled-toggle">
+    <span class="toggle-label">
+      🎬 Overlay de Vídeo (Streaming & Web)
+      <span class="toggle-sub">YouTube, Netflix, Prime Video, Disney+ e qualquer site com &lt;video&gt; (Hover-to-Pause + Reverso)</span>
+    </span>
+    <input id="overlay-enabled-toggle" type="checkbox" class="toggle-checkbox" checked />
+  </label>
+
+  <label class="toggle-row" for="overlay-known-pills-toggle">
+    <span class="toggle-label">
+      🌿 Pílulas Verdes nas Legendas
+      <span class="toggle-sub">Desative para exibir palavras conhecidas em modo limpo</span>
+    </span>
+    <input id="overlay-known-pills-toggle" type="checkbox" class="toggle-checkbox" checked />
+  </label>
+
+  <div class="shortcuts-strip" aria-label="Atalhos do Overlay de Vídeo">
+    <span><kbd>A</kbd>voltar</span>
+    <span><kbd>S</kbd>repetir</span>
+    <span><kbd>D</kbd>avançar</span>
+    <span><kbd>Q</kbd>auto-pause</span>
+    <span><kbd>T</kbd>tradução PT</span>
   </div>
 
   <div class="section-label">Modo Padrão de Captura</div>
@@ -264,16 +513,39 @@
     <button type="button" class="mode-btn mono" data-default-mode="monolingue">Monolíngue i+1</button>
   </div>
 
+  <label class="toggle-row" for="xray-scanner-toggle">
+    <span class="toggle-label">
+      🔍 Raio-X i+1 na Página
+      <span id="xray-sub-text" class="toggle-sub">Sublinha palavras desconhecidas · Atalho: Alt+Shift+X</span>
+    </span>
+    <input id="xray-scanner-toggle" type="checkbox" class="toggle-checkbox" />
+  </label>
+
   <label class="toggle-row" for="highlight-known-toggle">
     <span class="toggle-label">
-      Destacar palavras conhecidas nas páginas
-      <span class="toggle-sub">Sublinhado verde discreto + contador de palavras novas no ícone</span>
+      Destacar palavras conhecidas em sites (verde)
+      <span class="toggle-sub">Sublinhado verde discreto igual ao leitor desktop</span>
     </span>
     <input id="highlight-known-toggle" type="checkbox" class="toggle-checkbox" />
   </label>
 
-  <div class="hint">
-    Selecione texto em qualquer site e clique no ícone flutuante ou use <kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>M</kbd> (ou menu de contexto).
+  <button id="send-page-reader-btn" type="button" class="action-btn">
+    📖 Enviar Página para Leitor Focado
+  </button>
+  <div id="send-page-feedback" class="action-feedback"></div>
+
+  <div class="quiz-card" aria-label="Mini-Quiz de Revisão Relâmpago">
+    <div class="quiz-head">
+      <span class="section-label" style="margin: 0;">⚡ Revisão Relâmpago (Hoje)</span>
+      <div id="quiz-nav" class="quiz-nav" style="display: none;">
+        <button id="quiz-prev-btn" type="button" class="quiz-nav-btn" aria-label="Card anterior">‹</button>
+        <span id="quiz-counter">1/3</span>
+        <button id="quiz-next-btn" type="button" class="quiz-nav-btn" aria-label="Próximo card">›</button>
+      </div>
+    </div>
+    <div id="quiz-body">
+      <div class="quiz-empty">Carregando cards minerados hoje...</div>
+    </div>
   </div>
 
   <a class="open-link" href="http://127.0.0.1:8000" target="_blank" rel="noopener noreferrer">

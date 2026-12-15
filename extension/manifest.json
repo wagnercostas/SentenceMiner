@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "Sentence Miner Clipper",
-  "version": "1.1.0",
-  "description": "Capture palavras, phrasal verbs e frases de qualquer site diretamente para o Sentence Miner e Anki (Shangrila / Monolíngue i+1).",
+  "version": "1.4.0",
+  "description": "Capture palavras, phrasal verbs, Overlay de Vídeo interativo (YouTube, Netflix, Prime Video, Disney+ e qualquer site com vídeo) e frases para o Sentence Miner e Anki (Shangrila / Monolíngue i+1).",
   "icons": {
     "16": "icons/icon16.png",
     "48": "icons/icon48.png",
@@ -11,7 +11,9 @@
   "permissions": [
     "contextMenus",
     "activeTab",
-    "storage"
+    "storage",
+    "alarms",
+    "scripting"
   ],
   "host_permissions": [
     "http://127.0.0.1:8000/*",
@@ -43,6 +45,12 @@
         "default": "Alt+Shift+M"
       },
       "description": "Abrir card de mineração com o texto selecionado"
+    },
+    "toggle-xray-scanner": {
+      "suggested_key": {
+        "default": "Alt+Shift+X"
+      },
+      "description": "Ativar ou desativar Raio-X i+1 na página atual"
     }
   }
 }
