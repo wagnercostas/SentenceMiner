@@ -7,7 +7,9 @@ const MENU_KNOWN_ID = "mark-known-word";
 const MENU_BULK_KNOWN_ID = "mark-all-known-words";
 const STORAGE_KNOWN_CACHE_KEY = "sm_known_words_cache";
 const STORAGE_OFFLINE_QUEUE_KEY = "sm_offline_queue";
+const STORAGE_TARGET_LANG_KEY = "sm_target_lang";
 const SYNC_ALARM_NAME = "sm_offline_sync_and_badge";
+let currentTargetLang = "en";
 const LEXICAL_CACHE_TTL_MS = 5 * 60 * 1000;
 
 let lexicalCache = {
@@ -133,6 +135,135 @@ function persistKnownWordsCache(wordsArray) {
   return uniqueSorted;
 }
 
+function getTargetLangFromStorage() {
+  return new Promise((resolve) => {
+    try {
+      chrome.storage.local.get([STORAGE_TARGET_LANG_KEY], (res) => {
+        if (chrome.runtime.lastError || !res || !res[STORAGE_TARGET_LANG_KEY]) {
+          resolve(currentTargetLang || "en");
+          return;
+        }
+        currentTargetLang = String(res[STORAGE_TARGET_LANG_KEY]).trim().toLowerCase() || "en";
+        resolve(currentTargetLang);
+      });
+    } catch (_err) {
+      resolve(currentTargetLang || "en");
+    }
+  });
+}
+
+function persistTargetLang(lang) {
+  const clean = String(lang || "en").trim().toLowerCase().split("-")[0] || "en";
+  currentTargetLang = clean;
+  try {
+    chrome.storage.local.set({ [STORAGE_TARGET_LANG_KEY]: clean });
+  } catch (_err) {
+    // ignore
+  }
+  return clean;
+}
+
+function broadcastTargetLangUpdate(lang) {
+  try {
+    chrome.tabs.query({}, (tabs) => {
+      if (chrome.runtime.lastError || !Array.isArray(tabs)) return;
+      tabs.forEach((tab) => {
+        if (tab && tab.id) {
+          sendMessageToTab(tab.id, {
+            type: "SM_TARGET_LANG_UPDATED",
+            target_lang: lang
+          });
+        }
+      });
+    });
+  } catch (_err) {
+    // ignore
+  }
+}
+
+async function syncExtensionStateFromBackend() {
+  await getTargetLangFromStorage();
+  for (const base of [API_BASE, API_FALLBACK]) {
+    try {
+      const resp = await fetch(`${base}/api/extension/state`, { method: "GET" });
+      if (!resp.ok) continue;
+      const data = await resp.json();
+      const backendLang = String(data.target_lang || "en").trim().toLowerCase();
+      if (backendLang && backendLang !== currentTargetLang) {
+        persistTargetLang(backendLang);
+        lexicalCache.expiresAt = 0;
+      }
+      const backendKnown = Array.isArray(data.known_words)
+        ? persistKnownWordsCache(
+            data.known_words
+              .map((w) => String(typeof w === "object" && w !== null ? w.word || "" : w || "").trim().toLowerCase())
+              .filter(Boolean)
+          )
+        : (lexicalCache.knownWords || []);
+      return {
+        ok: true,
+        online: true,
+        desktop_target_lang: backendLang || currentTargetLang,
+        target_lang: backendLang || currentTargetLang,
+        active_deck: data.active_deck || "",
+        card_direction: data.card_direction || "pt_to_target",
+        false_friends: data.false_friends || {},
+        known_words: backendKnown
+      };
+    } catch (_err) {
+      // try fallback
+    }
+  }
+  return {
+    ok: true,
+    online: false,
+    desktop_target_lang: currentTargetLang,
+    target_lang: currentTargetLang,
+    active_deck: "",
+    card_direction: "pt_to_target",
+    known_words: lexicalCache.knownWords || []
+  };
+}
+
+async function handleSetTargetLang(rawLang) {
+  const clean = String(rawLang || "en").trim().toLowerCase().split("-")[0] || "en";
+  persistTargetLang(clean);
+  lexicalCache.expiresAt = 0;
+  let online = false;
+  let activeDeck = "";
+  for (const base of [API_BASE, API_FALLBACK]) {
+    try {
+      const resp = await fetch(`${base}/api/settings`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          [SM_CLIENT_HEADER]: SM_CLIENT_VALUE
+        },
+        body: JSON.stringify({ target_lang: clean })
+      });
+      if (!resp.ok) continue;
+      const data = await resp.json().catch(() => ({}));
+      online = true;
+      activeDeck = String(data.active_deck || "");
+      break;
+    } catch (_err) {
+      // try fallback
+    }
+  }
+  broadcastTargetLangUpdate(clean);
+  if (online) {
+    try {
+      const prof = await handleGetLexicalProfile(true);
+      if (prof && Array.isArray(prof.known_words)) {
+        broadcastKnownWordsUpdate("", "lang_switched", prof.known_words);
+      }
+    } catch (_err) {
+      // ignore
+    }
+  }
+  return { ok: true, online, target_lang: clean, active_deck: activeDeck };
+}
+
 function broadcastKnownWordsUpdate(word, action, knownWords) {
   try {
     chrome.tabs.query({}, (tabs) => {
@@ -184,11 +315,17 @@ function saveOfflineQueue(queue) {
 }
 
 async function enqueueOfflineAction(actionType, payload) {
+  await getTargetLangFromStorage();
   const queue = await getOfflineQueue();
+  const enrichedPayload = {
+    ...(payload || {}),
+    lang: String((payload && payload.lang) || currentTargetLang || "en").trim().toLowerCase()
+  };
   const entry = {
     id: `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
     type: actionType,
-    payload,
+    lang: enrichedPayload.lang,
+    payload: enrichedPayload,
     createdAt: new Date().toISOString()
   };
   queue.push(entry);
@@ -229,13 +366,14 @@ async function executeQueuedItem(item) {
   }
 
   if (item.type === "MARK_KNOWN") {
+    const itemLang = String(p.lang || item.lang || currentTargetLang || "en").trim().toLowerCase();
     const resp = await fetch(`${API_BASE}/api/known-words`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
         [SM_CLIENT_HEADER]: SM_CLIENT_VALUE
       },
-      body: JSON.stringify({ word: p.word })
+      body: JSON.stringify({ word: p.word, lang: itemLang })
     });
     if (!resp.ok && resp.status >= 500) {
       return { done: false, retry: true };
@@ -244,7 +382,8 @@ async function executeQueuedItem(item) {
   }
 
   if (item.type === "UNMARK_KNOWN") {
-    const resp = await fetch(`${API_BASE}/api/known-words/${encodeURIComponent(p.word || "")}`, {
+    const itemLang = String(p.lang || item.lang || currentTargetLang || "en").trim().toLowerCase();
+    const resp = await fetch(`${API_BASE}/api/known-words/${encodeURIComponent(p.word || "")}?lang=${encodeURIComponent(itemLang)}`, {
       method: "DELETE",
       headers: { [SM_CLIENT_HEADER]: SM_CLIENT_VALUE }
     });
@@ -380,6 +519,7 @@ async function handleMarkKnownWord(rawWord) {
     };
   }
 
+  await getTargetLangFromStorage();
   await getKnownWordsCacheFromStorage();
 
   try {
@@ -389,7 +529,7 @@ async function handleMarkKnownWord(rawWord) {
         "Content-Type": "application/json",
         [SM_CLIENT_HEADER]: SM_CLIENT_VALUE
       },
-      body: JSON.stringify({ word: normalized })
+      body: JSON.stringify({ word: normalized, lang: currentTargetLang })
     });
     const data = await response.json().catch(() => ({}));
     if (!response.ok) {
@@ -413,7 +553,7 @@ async function handleMarkKnownWord(rawWord) {
       known_words: updatedList
     };
   } catch (_err) {
-    const queueLen = await enqueueOfflineAction("MARK_KNOWN", { word: normalized });
+    const queueLen = await enqueueOfflineAction("MARK_KNOWN", { word: normalized, lang: currentTargetLang });
     const updatedSet = new Set(lexicalCache.knownWords || []);
     updatedSet.add(normalized);
     const updatedList = persistKnownWordsCache(Array.from(updatedSet));
@@ -567,9 +707,9 @@ async function handleMarkBulkKnownWords(payload) {
     ? rawWords.map((w) => normalizeExactWord(w)).filter(Boolean)
     : Array.from(
         new Set(
-          (rawText.match(/[a-zA-ZÀ-ÿ]+(?:['’-][a-zA-ZÀ-ÿ]+)*/g) || [])
+          (rawText.match(/[\p{L}]+(?:['’-][\p{L}]+)*/gu) || [])
             .map((w) => w.replace(/’/g, "'").trim().toLowerCase().replace(/^['-]+|['-]+$/g, ""))
-            .filter((w) => w && /[a-zA-ZÀ-ÿ]/.test(w))
+            .filter((w) => w && /\p{L}/u.test(w))
         )
       );
   const updatedSet = new Set(lexicalCache.knownWords || []);
@@ -647,6 +787,15 @@ chrome.commands.onCommand.addListener((command) => {
 });
 
 async function handleApiCapture(payload) {
+  let enrichedPayload = { ...(payload || {}) };
+  if (!enrichedPayload.card_direction) {
+    try {
+      const st = await new Promise((resolve) => {
+        chrome.storage.local.get(["sm_card_direction"], (res) => resolve(res || {}));
+      });
+      if (st.sm_card_direction) enrichedPayload.card_direction = st.sm_card_direction;
+    } catch (_e) {}
+  }
   try {
     const response = await fetch(`${API_BASE}/api/extension/capture`, {
       method: "POST",
@@ -654,7 +803,7 @@ async function handleApiCapture(payload) {
         "Content-Type": "application/json",
         [SM_CLIENT_HEADER]: SM_CLIENT_VALUE
       },
-      body: JSON.stringify(payload)
+      body: JSON.stringify(enrichedPayload)
     });
     const data = await response.json().catch(() => ({}));
     if (!response.ok) {
@@ -823,13 +972,15 @@ async function handleIngestHtml(payload) {
   }
 }
 
-async function handleQuickLookup(rawWord, rawSentence = "") {
+async function handleQuickLookup(rawWord, rawSentence = "", rawLang = "") {
   const cleanWord = String(rawWord || "").replace(/\s+/g, " ").trim();
   const cleanSentence = String(rawSentence || "").replace(/\s+/g, " ").trim();
   if (!cleanWord) return { ok: false, error: "Palavra vazia." };
+  await getTargetLangFromStorage();
+  const targetLang = String(rawLang || currentTargetLang || "en").trim().toLowerCase().split("-")[0] || "en";
   try {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 5000);
+    const timer = setTimeout(() => controller.abort(), 6500);
     let response;
     if (cleanSentence) {
       response = await fetch(`${API_BASE}/api/extension/quick-lookup`, {
@@ -840,13 +991,14 @@ async function handleQuickLookup(rawWord, rawSentence = "") {
         },
         body: JSON.stringify({
           word: cleanWord.slice(0, 120),
-          sentence: cleanSentence.slice(0, 1000)
+          sentence: cleanSentence.slice(0, 1000),
+          lang: targetLang
         }),
         signal: controller.signal
       });
     } else {
       response = await fetch(
-        `${API_BASE}/api/extension/quick-lookup?word=${encodeURIComponent(cleanWord)}`,
+        `${API_BASE}/api/extension/quick-lookup?word=${encodeURIComponent(cleanWord)}&lang=${encodeURIComponent(targetLang)}`,
         { method: "GET", signal: controller.signal }
       );
     }
@@ -885,7 +1037,9 @@ async function handleFetchTtsAudio(text, voice = "en-US-AndrewNeural") {
   }
 }
 
-async function handleImportYoutubeMusic(url) {
+async function handleImportYoutubeMusic(url, contentType = "music", rawLang = "", rawTitle = "") {
+  await getTargetLangFromStorage();
+  const targetLang = String(rawLang || currentTargetLang || "en").trim().toLowerCase().split("-")[0] || "en";
   try {
     const response = await fetch(`${API_BASE}/api/music/import`, {
       method: "POST",
@@ -893,7 +1047,12 @@ async function handleImportYoutubeMusic(url) {
         "Content-Type": "application/json",
         [SM_CLIENT_HEADER]: SM_CLIENT_VALUE
       },
-      body: JSON.stringify({ url: String(url || "").trim() })
+      body: JSON.stringify({
+        url: String(url || "").trim(),
+        content_type: contentType === "video" ? "video" : "music",
+        lang: targetLang,
+        title: String(rawTitle || "").trim() || null
+      })
     });
     const data = await response.json().catch(() => ({}));
     if (!response.ok) {
@@ -913,7 +1072,7 @@ async function handleImportYoutubeMusic(url) {
   }
 }
 
-async function handleFetchReversoExamples(rawTerm) {
+async function handleFetchReversoExamples(rawTerm, rawLang = "") {
   const cleanTerm = String(rawTerm || "").replace(/\s+/g, " ").trim();
   if (!cleanTerm) {
     return {
@@ -923,13 +1082,16 @@ async function handleFetchReversoExamples(rawTerm) {
       examples: []
     };
   }
+  await getTargetLangFromStorage();
+  const targetLang = String(rawLang || currentTargetLang || "en").trim().toLowerCase().split("-")[0] || "en";
 
   const encoded = encodeURIComponent(cleanTerm);
+  const langParam = encodeURIComponent(targetLang);
   const endpoints = [
-    `${API_BASE}/api/reverso/examples?term=${encoded}`,
-    `${API_BASE}/api/extension/examples?term=${encoded}`,
-    `${API_FALLBACK}/api/reverso/examples?term=${encoded}`,
-    `${API_FALLBACK}/api/extension/examples?term=${encoded}`
+    `${API_BASE}/api/reverso/examples?term=${encoded}&lang=${langParam}`,
+    `${API_BASE}/api/extension/examples?term=${encoded}&lang=${langParam}`,
+    `${API_FALLBACK}/api/reverso/examples?term=${encoded}&lang=${langParam}`,
+    `${API_FALLBACK}/api/extension/examples?term=${encoded}&lang=${langParam}`
   ];
 
   let sawHttpError = false;
@@ -1037,7 +1199,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
 
   if (message.type === "SM_QUICK_LOOKUP" || message.type === "SM_OVERLAY_QUICK_LOOKUP") {
-    handleQuickLookup(message.word, message.sentence || "").then(sendResponse);
+    handleQuickLookup(message.word, message.sentence || "", message.lang || "").then(sendResponse);
     return true;
   }
 
@@ -1047,7 +1209,12 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
 
   if (message.type === "SM_IMPORT_YOUTUBE_MUSIC") {
-    handleImportYoutubeMusic(message.url).then(sendResponse);
+    handleImportYoutubeMusic(
+      message.url,
+      message.contentType || "music",
+      message.lang || "",
+      message.title || ""
+    ).then(sendResponse);
     return true;
   }
 
@@ -1070,7 +1237,32 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
 
   if (message.type === "FETCH_REVERSO_EXAMPLES") {
-    handleFetchReversoExamples(message.term).then(sendResponse);
+    handleFetchReversoExamples(message.term, message.lang || "").then(sendResponse);
+    return true;
+  }
+
+  if (message.type === "GET_EXTENSION_STATE") {
+    syncExtensionStateFromBackend().then(sendResponse);
+    return true;
+  }
+
+  if (message.type === "SET_TARGET_LANG") {
+    handleSetTargetLang(message.lang).then(sendResponse);
+    return true;
+  }
+
+  if (message.type === "SET_CARD_DIRECTION") {
+    const dir = message.card_direction === "target_to_pt" ? "target_to_pt" : "pt_to_target";
+    fetch(`${API_BASE}/api/settings`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        [SM_CLIENT_HEADER]: SM_CLIENT_VALUE
+      },
+      body: JSON.stringify({ card_direction: dir })
+    })
+      .then((r) => sendResponse({ ok: r.ok }))
+      .catch(() => sendResponse({ ok: false }));
     return true;
   }
 

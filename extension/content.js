@@ -89,9 +89,9 @@
     "SUMMARY"
   ]);
 
-  const WORD_SPLIT_RE = /([A-Za-zÀ-ÿ]+(?:['’-][A-Za-zÀ-ÿ]+)*)/g;
-  const WORD_EXACT_RE = /^[A-Za-zÀ-ÿ]+(?:['’-][A-Za-zÀ-ÿ]+)*$/;
-  const BULK_WORD_TOKEN_RE = /[a-zA-ZÀ-ÿ]+(?:['’-][a-zA-ZÀ-ÿ]+)*/g;
+  const WORD_SPLIT_RE = /([\p{L}]+(?:['’-][\p{L}]+)*)/gu;
+  const WORD_EXACT_RE = /^[\p{L}]+(?:['’-][\p{L}]+)*$/u;
+  const BULK_WORD_TOKEN_RE = /[\p{L}]+(?:['’-][\p{L}]+)*/gu;
 
   let hostEl = null;
   let shadowRoot = null;
@@ -124,11 +124,32 @@
   let lastHoveredWord = "";
   let isPointerInsideHoverTooltip = false;
 
+  let siteDisabled = false;
+  let desktopTargetLang = "en";
+  let tabLang = "";
+  let detectedLang = "";
+  let detectedLangConfidence = 0;
+  let activeTargetLang = "en";
+  let pageFalseFriendsMap = {};
+  let langBannerIgnored = false;
+  let langBannerDismissedCode = "";
+  let langBannerEl = null;
+
+  function getEffectiveTabLang() {
+    return tabLang || detectedLang || desktopTargetLang || activeTargetLang || "en";
+  }
+
+  const EXT_LANG_NAMES = {
+    en: "Inglês", es: "Espanhol", fr: "Francês", de: "Alemão", it: "Italiano",
+    ru: "Russo", ko: "Coreano", nl: "Holandês", pl: "Polonês", ja: "Japonês", zh: "Chinês", pt: "Português",
+  };
+
   function normalizeExactWord(rawWord) {
     return String(rawWord || "")
+      .replace(/’/g, "'")
       .trim()
       .toLowerCase()
-      .replace(/^[^a-zA-Z'-]+|[^a-zA-Z'-]+$/g, "");
+      .replace(/^[^\p{L}'-]+|[^\p{L}'-]+$/gu, "");
   }
 
   function isValidExactSingleWord(word) {
@@ -136,9 +157,250 @@
       typeof word === "string" &&
       word.length >= 1 &&
       !/\s/.test(word) &&
-      /^[a-zA-Z'-]+$/.test(word) &&
-      /[a-zA-Z]/.test(word)
+      /\p{L}/u.test(word) &&
+      !/\d/.test(word)
     );
+  }
+
+  let langDetectCaptionBuffer = [];
+
+  function clearEl(el) {
+    while (el && el.firstChild) el.removeChild(el.firstChild);
+  }
+
+  function clearLangDetectBuffer() {
+    langDetectCaptionBuffer = [];
+  }
+
+  function isYoutubeUiCaptionNoise(text) {
+    const clean = String(text || "").replace(/\s+/g, " ").trim();
+    if (!clean) return true;
+    const lower = clean.toLowerCase();
+    if (
+      /\b(clique\s+em|para\s+configura[çc][õo]es|click\s+(here|on|for)|for\s+settings|gerad[ao]s?\s+automaticamente|auto-?generated|subtitles\/cc)\b/i.test(
+        lower
+      )
+    ) {
+      return true;
+    }
+    const standaloneLangNames = new Set([
+      "english", "inglês", "ingles",
+      "french", "français", "francês", "frances",
+      "german", "deutsch", "alemão", "alemao",
+      "spanish", "español", "espanhol",
+      "italian", "italiano",
+      "portuguese", "português", "portugues",
+      "russian", "русский", "russo",
+      "korean", "한국어", "coreano",
+      "japanese", "日本語", "japonês", "japones",
+      "dutch", "nederlands", "holandês", "holandes",
+      "polish", "polski", "polonês", "polones",
+    ]);
+    const stripped = lower.replace(/[\(\)\[\]\.:;!\?]/g, "").trim();
+    if (standaloneLangNames.has(stripped)) {
+      return true;
+    }
+    return false;
+  }
+
+  function pushCaptionToLangBuffer(text) {
+    const clean = String(text || "").replace(/\s+/g, " ").trim();
+    if (isYoutubeUiCaptionNoise(clean)) return "";
+    if (!langDetectCaptionBuffer.length || langDetectCaptionBuffer[langDetectCaptionBuffer.length - 1] !== clean) {
+      langDetectCaptionBuffer.push(clean);
+      if (langDetectCaptionBuffer.length > 3) {
+        langDetectCaptionBuffer = langDetectCaptionBuffer.slice(-3);
+      }
+    }
+    return langDetectCaptionBuffer.join(" ");
+  }
+
+  function detectContentLanguage(textSample, videoEl = null) {
+    // (a) Check ONLY active showing video.textTracks language (never disabled track[0])
+    try {
+      if (videoEl && videoEl.textTracks && videoEl.textTracks.length) {
+        for (let i = 0; i < videoEl.textTracks.length; i++) {
+          const tr = videoEl.textTracks[i];
+          if (tr && tr.language && tr.mode === "showing") {
+            const code = String(tr.language).trim().toLowerCase().split("-")[0];
+            if (code && /^[a-z]{2,3}$/.test(code) && code !== "und") {
+              return { lang: code, confidence: 0.92 };
+            }
+          }
+        }
+      }
+    } catch (_e) {
+      // ignore
+    }
+
+    const rawInput = String(textSample || "").trim();
+    if (videoEl && isYoutubeUiCaptionNoise(rawInput)) {
+      return { lang: "", confidence: 0.0 };
+    }
+    const bufferedSample = videoEl ? pushCaptionToLangBuffer(rawInput) : rawInput;
+    const sample = bufferedSample || rawInput;
+
+    // (c) Script / Stopwords heuristic on sample text
+    if (sample.length >= 8) {
+      let cyr = 0, hangul = 0, kana = 0, cjk = 0, lat = 0;
+      for (const ch of sample) {
+        const cp = ch.codePointAt(0) || 0;
+        if (cp >= 0x0400 && cp <= 0x04ff) cyr += 1;
+        else if ((cp >= 0xac00 && cp <= 0xd7af) || (cp >= 0x1100 && cp <= 0x11ff)) hangul += 1;
+        else if ((cp >= 0x3040 && cp <= 0x309f) || (cp >= 0x30a0 && cp <= 0x30ff)) kana += 1;
+        else if (cp >= 0x4e00 && cp <= 0x9fff) cjk += 1;
+        else if (/\p{L}/u.test(ch)) lat += 1;
+      }
+      if (cyr > lat && cyr >= 3) return { lang: "ru", confidence: 0.95 };
+      if (hangul > lat && hangul >= 2) return { lang: "ko", confidence: 0.95 };
+      if (kana > 0 && kana + cjk >= lat) return { lang: "ja", confidence: 0.95 };
+      if (cjk > lat && cjk >= 2) return { lang: "zh", confidence: 0.9 };
+
+      const toks = (sample.toLowerCase().match(BULK_WORD_TOKEN_RE) || []);
+      const sw = {
+        en: new Set(["the", "and", "is", "in", "to", "of", "that", "it", "for", "you", "with", "this", "have"]),
+        es: new Set([
+          "el", "la", "los", "las", "que", "de", "en", "un", "una", "por", "para", "con", "es", "sí", "si",
+          "y", "hay", "sino", "más", "mas", "está", "esta", "este", "esto", "hace", "del", "al", "se",
+          "su", "lo", "no", "me", "te", "le", "como", "pero", "todo", "muy", "qué", "ya", "entre",
+          "sobre", "tiene", "son", "ser", "fue", "también", "porque",
+        ]),
+        fr: new Set(["le", "la", "les", "de", "des", "du", "un", "une", "et", "est", "dans", "pour", "pas", "avec", "je", "tu", "il", "elle", "qui", "nous", "vous", "mais"]),
+        de: new Set(["der", "die", "das", "und", "ist", "ein", "eine", "nicht", "mit", "auf", "für", "zu", "ich", "er", "sie", "um", "auch", "wie", "aber"]),
+        it: new Set(["il", "lo", "la", "gli", "di", "che", "è", "non", "un", "una", "per", "con", "sono"]),
+        nl: new Set(["de", "het", "een", "van", "en", "in", "is", "op", "dat", "te", "voor", "met", "niet"]),
+        pl: new Set(["w", "na", "z", "do", "nie", "się", "to", "jest", "że", "jak", "za", "ale", "tak"]),
+        pt: new Set(["o", "a", "os", "as", "que", "de", "do", "da", "em", "um", "uma", "não", "para", "com"]),
+      };
+      const scores = { en: 0, es: 0, fr: 0, de: 0, it: 0, nl: 0, pl: 0, pt: 0 };
+      toks.forEach((t) => {
+        Object.keys(sw).forEach((k) => { if (sw[k].has(t)) scores[k] += 2; });
+      });
+      if (/[ñ¿¡]/i.test(sample)) scores.es += 5;
+      if (/[áéíóú]/i.test(sample) && !/[çœàèêîôû]/i.test(sample)) scores.es += 2;
+      if (/[ßäöü]/i.test(sample)) scores.de += 5;
+      if (/[łąęśćźżń]/i.test(sample)) scores.pl += 4;
+      if (/[çœàèêîôû]/i.test(sample) || /\b(?:d|l|j|qu|c|n|s|m|t)['’]/i.test(sample)) scores.fr += 3;
+      if (/[ãõç]/i.test(sample)) scores.pt += 4;
+      const ranked = Object.entries(scores).sort((a, b) => b[1] - a[1]);
+      if (ranked[0][1] >= 4 && ranked[0][1] - ranked[1][1] >= 2) {
+        return { lang: ranked[0][0], confidence: 0.78 };
+      }
+    }
+
+    // (b) Fallback to document.documentElement.lang only on non-video web pages
+    if (!videoEl) {
+      const docLang = String((document.documentElement && document.documentElement.lang) || "")
+        .trim()
+        .toLowerCase()
+        .split("-")[0];
+      if (docLang && /^[a-z]{2,3}$/.test(docLang) && docLang !== "pt") {
+        return { lang: docLang, confidence: 0.7 };
+      }
+    }
+    return { lang: "", confidence: 0.0 };
+  }
+
+  function showLangDetectBanner(detectedLang) {
+    if (langBannerIgnored || detectedLang === langBannerDismissedCode || detectedLang === activeTargetLang) {
+      return;
+    }
+    if (
+      langBannerEl &&
+      langBannerEl.isConnected &&
+      langBannerEl.style.display !== "none" &&
+      langBannerEl.dataset.smLang === detectedLang
+    ) {
+      return;
+    }
+    const mountTarget = document.body || document.documentElement;
+    if (!mountTarget) return;
+    if (!langBannerEl) {
+      langBannerEl = document.createElement("div");
+      langBannerEl.id = "sm-lang-detect-toast";
+      langBannerEl.style.cssText =
+        "position:fixed !important;left:20px !important;bottom:20px !important;right:auto !important;" +
+        "z-index:2147483647 !important;pointer-events:auto !important;box-sizing:border-box !important;" +
+        "font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif !important;" +
+        "background:#0f172a !important;color:#f8fafc !important;border:1px solid #DF7337 !important;" +
+        "border-radius:10px !important;padding:10px 12px !important;font-size:12.5px !important;" +
+        "display:flex !important;align-items:center !important;gap:8px !important;flex-wrap:wrap !important;" +
+        "box-shadow:0 8px 24px rgba(0,0,0,.35) !important;max-width:360px !important;";
+      const stopBubble = (e) => {
+        e.stopPropagation();
+      };
+      ["pointerdown", "mousedown", "mouseup", "click", "auxclick"].forEach((evtName) => {
+        langBannerEl.addEventListener(evtName, stopBubble, { capture: false });
+      });
+      mountTarget.appendChild(langBannerEl);
+    } else if (!langBannerEl.isConnected) {
+      mountTarget.appendChild(langBannerEl);
+    }
+    langBannerEl.dataset.smLang = detectedLang;
+    clearEl(langBannerEl);
+    const langName = EXT_LANG_NAMES[detectedLang] || detectedLang.toUpperCase();
+    const txt = document.createElement("span");
+    txt.style.cssText = "color:#f8fafc !important;pointer-events:auto !important;";
+    const isVideoCtx = Boolean(document.querySelector("video"));
+    txt.textContent = isVideoCtx
+      ? `Foi identificado um vídeo em ${langName}, alterar idioma alvo?`
+      : `Esta página parece ser em ${langName}. Alterar idioma?`;
+    langBannerEl.appendChild(txt);
+
+    const switchBtn = document.createElement("button");
+    switchBtn.type = "button";
+    switchBtn.textContent = `Alterar para ${langName}`;
+    switchBtn.style.cssText =
+      "pointer-events:auto !important;cursor:pointer !important;z-index:2147483647 !important;position:relative !important;" +
+      "background:#DF7337 !important;color:#fff !important;border:none !important;border-radius:6px !important;" +
+      "padding:5px 9px !important;font-weight:700 !important;font-size:11.5px !important;";
+    switchBtn.addEventListener("click", (e) => {
+      switchBtn.disabled = true;
+      tabLang = detectedLang;
+      activeTargetLang = detectedLang;
+      desktopTargetLang = detectedLang;
+      if (langBannerEl) langBannerEl.style.setProperty("display", "none", "important");
+      chrome.runtime.sendMessage({ type: "SET_TARGET_LANG", lang: detectedLang }, () => {
+        if (chrome.runtime.lastError) {
+          // Offline or background unavailable: tabLang is already updated locally
+        }
+        showPageToast(`Idioma alterado para ${langName}!`, "success");
+      });
+      e.stopPropagation();
+    });
+    langBannerEl.appendChild(switchBtn);
+
+    const ignoreBtn = document.createElement("button");
+    ignoreBtn.type = "button";
+    ignoreBtn.textContent = "Ignorar";
+    ignoreBtn.style.cssText =
+      "pointer-events:auto !important;cursor:pointer !important;z-index:2147483647 !important;position:relative !important;" +
+      "background:transparent !important;color:#94a3b8 !important;border:1px solid #475569 !important;" +
+      "border-radius:6px !important;padding:5px 8px !important;font-size:11.5px !important;";
+    ignoreBtn.addEventListener("click", (e) => {
+      langBannerIgnored = true;
+      langBannerDismissedCode = detectedLang;
+      if (langBannerEl) langBannerEl.style.setProperty("display", "none", "important");
+      e.stopPropagation();
+    });
+    langBannerEl.appendChild(ignoreBtn);
+    langBannerEl.style.setProperty("display", "flex", "important");
+  }
+
+  function detectAndPromptLanguage(textSample, videoEl = null) {
+    try {
+      if (siteDisabled || langBannerIgnored) return;
+      const det = detectContentLanguage(textSample, videoEl);
+      if (det && det.lang && det.confidence >= 0.65 && det.lang !== "pt") {
+        detectedLang = det.lang;
+        detectedLangConfidence = det.confidence;
+        if (det.lang !== getEffectiveTabLang()) {
+          showLangDetectBanner(det.lang);
+        }
+      }
+    } catch (err) {
+      console.warn("[SentenceMiner] detectAndPromptLanguage error:", err);
+    }
   }
 
   function loadStoredMode() {
@@ -182,7 +444,7 @@
         .trim()
         .toLowerCase()
         .replace(/^['-]+|['-]+$/g, "");
-      if (norm && /[a-zA-ZÀ-ÿ]/.test(norm)) {
+      if (norm && /\p{L}/u.test(norm)) {
         seen.add(norm);
       }
     }
@@ -215,7 +477,7 @@
             }
             pageKnownWordsSet = new Set(
               (resp.known_words || [])
-                .map((w) => String(w || "").trim().toLowerCase())
+                .map((w) => String(typeof w === "object" && w !== null ? w.word || "" : w || "").trim().toLowerCase())
                 .filter(Boolean)
             );
             pageCommonWordsSet = new Set(
@@ -269,6 +531,14 @@
 
   function hasSkippableAncestor(node) {
     let cur = node.parentElement;
+    if (cur && window.getComputedStyle) {
+      try {
+        const disp = window.getComputedStyle(cur).display || "";
+        if (disp.includes("flex") || disp.includes("grid")) {
+          return true;
+        }
+      } catch (_e) {}
+    }
     while (cur) {
       if (isElementSkippable(cur)) return true;
       cur = cur.parentElement;
@@ -367,7 +637,14 @@
       for (const part of parts) {
         if (!part) continue;
         const normalizedPart = part.replace(/’/g, "'").toLowerCase();
-        if (WORD_EXACT_RE.test(part) && pageKnownWordsSet.has(normalizedPart)) {
+        const ffDesc = pageFalseFriendsMap && normalizedPart ? pageFalseFriendsMap[normalizedPart] : "";
+        if (WORD_EXACT_RE.test(part) && ffDesc) {
+          const span = document.createElement("span");
+          span.className = "sm-false-friend";
+          span.title = `⚠️ Falso cognato: '${part}' significa ${ffDesc}`;
+          span.textContent = part;
+          frag.appendChild(span);
+        } else if (WORD_EXACT_RE.test(part) && pageKnownWordsSet.has(normalizedPart)) {
           const span = document.createElement("span");
           span.className = KNOWN_SPAN_CLASS;
           span.textContent = part;
@@ -402,6 +679,11 @@
       clearPageKnownHighlights(true);
       return;
     }
+    const htmlLang = String(document.documentElement?.lang || "").trim().toLowerCase().split("-")[0];
+    if (htmlLang === "pt") {
+      clearPageKnownHighlights(false);
+      return;
+    }
 
     const ok = await ensureKnownWordsLoaded(forceRefresh);
     if (!ok && pageKnownWordsSet.size === 0) return;
@@ -422,14 +704,31 @@
           if (res && Array.isArray(res[STORAGE_KNOWN_CACHE_KEY])) {
             pageKnownWordsSet = new Set(
               res[STORAGE_KNOWN_CACHE_KEY]
-                .map((w) => String(w || "").trim().toLowerCase())
+                .map((w) => String(typeof w === "object" && w !== null ? w.word || "" : w || "").trim().toLowerCase())
                 .filter(Boolean)
             );
           }
           const enabled = Boolean(res && res[STORAGE_HIGHLIGHT_KEY]);
           if (enabled) {
-            refreshPageHighlightState(true, false);
+            refreshPageHighlightState(true, true);
           }
+          chrome.runtime.sendMessage({ type: "GET_EXTENSION_STATE" }, (stResp) => {
+            if (chrome.runtime.lastError || !stResp) return;
+            if (stResp.target_lang) {
+              activeTargetLang = String(stResp.target_lang).trim().toLowerCase();
+            }
+            if (Array.isArray(stResp.known_words) && stResp.known_words.length > 0) {
+              pageKnownWordsSet = new Set(
+                stResp.known_words
+                  .map((w) => String(typeof w === "object" && w !== null ? w.word || "" : w || "").trim().toLowerCase())
+                  .filter(Boolean)
+              );
+              lexicalSyncedOnce = true;
+              if (highlightEnabled) {
+                reapplyPageHighlightsFromMemory();
+              }
+            }
+          });
         }
       );
 
@@ -1586,7 +1885,7 @@
       }
       return;
     }
-    chrome.runtime.sendMessage({ type: "SM_QUICK_LOOKUP", word: clean }, (resp) => {
+    chrome.runtime.sendMessage({ type: "SM_QUICK_LOOKUP", word: clean, lang: getEffectiveTabLang() }, (resp) => {
       if (seq !== cardFalseFriendSeq || !cardEl) return;
       if (chrome.runtime.lastError || !resp || !resp.ok || !resp.data) {
         box.style.display = "none";
@@ -1744,7 +2043,7 @@
       listEl.innerHTML = `<div class="sm-examples-status">Buscando exemplos...</div>`;
     }
 
-    chrome.runtime.sendMessage({ type: "FETCH_REVERSO_EXAMPLES", term }, (response) => {
+    chrome.runtime.sendMessage({ type: "FETCH_REVERSO_EXAMPLES", term, lang: getEffectiveTabLang() }, (response) => {
       if (reqId !== examplesRequestSeq || !cardEl) return;
       if (fetchBtn) fetchBtn.disabled = false;
 
@@ -2292,7 +2591,48 @@
       }
       if (text) {
         openClipperCard(text, rect);
+        detectAndPromptLanguage(text, null);
       }
+      return;
+    }
+
+    if (message.type === "SM_GET_TAB_LANG_DIAG") {
+      const detectedOrSelected = tabLang || detectedLang || "";
+      sendResponse({
+        tab_lang: detectedOrSelected,
+        desktop_target_lang: desktopTargetLang,
+        confidence: detectedOrSelected ? (detectedLangConfidence || 0) : 0,
+      });
+      return;
+    }
+
+    if (message.type === "SM_SET_SITE_DISABLED") {
+      siteDisabled = Boolean(message.disabled);
+      if (siteDisabled) {
+        try { setOvHtmlActive(false); } catch (_e) {}
+        try {
+          if (ovHostEl) ovHostEl.style.setProperty("display", "none", "important");
+        } catch (_e) {}
+        try { if (typeof clearPageXrayScanner === "function") clearPageXrayScanner(); } catch (_e) {}
+        try { if (typeof clearPageKnownHighlights === "function") clearPageKnownHighlights(true); } catch (_e) {}
+        try { if (langBannerEl) langBannerEl.style.display = "none"; } catch (_e) {}
+        try { if (cardEl) cardEl.style.display = "none"; } catch (_e) {}
+      } else {
+        try { initOptionalPageHighlighting(); } catch (_e) {}
+        try { initYoutubeIntegration(); } catch (_e) {}
+        try { initUniversalVideoOverlay(); } catch (_e) {}
+      }
+      sendResponse({ ok: true, disabled: siteDisabled });
+      return;
+    }
+
+    if (message.type === "SM_TARGET_LANG_UPDATED") {
+      const next = String(message.target_lang || "en").trim().toLowerCase();
+      desktopTargetLang = next;
+      tabLang = next;
+      activeTargetLang = next;
+      quickLookupCache.clear();
+      if (langBannerEl) langBannerEl.style.display = "none";
       return;
     }
 
@@ -2413,6 +2753,24 @@
   async function runPageXrayScanner() {
     if (!document.body) return { enabled: false, ...xrayStats };
     clearPageXrayScanner();
+    try {
+      const sampleText = (document.body.innerText || "").replace(/\s+/g, " ").trim().slice(0, 1500);
+      const htmlLang = String(document.documentElement?.lang || "").trim().toLowerCase().split("-")[0];
+      if (htmlLang === "pt") {
+        showPageToast("Raio-X i+1 ignorado: página em Português.", "info");
+        return { enabled: false, ...xrayStats };
+      }
+      if (sampleText.length >= 20) {
+        const det = detectContentLanguage(sampleText, null);
+        if (det && det.lang === "pt" && det.confidence >= 0.65) {
+          showPageToast("Raio-X i+1 ignorado: página em Português.", "info");
+          return { enabled: false, ...xrayStats };
+        }
+        detectAndPromptLanguage(sampleText, null);
+      } else if (htmlLang && /^[a-z]{2,3}$/.test(htmlLang) && htmlLang !== activeTargetLang && htmlLang !== "pt") {
+        showLangDetectBanner(htmlLang);
+      }
+    } catch (_e) {}
 
     const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, {
       acceptNode(node) {
@@ -2459,8 +2817,8 @@
       });
     });
 
-    if (!scanResp) {
-      showPageToast("Não foi possível executar o Raio-X i+1 nesta página.", "warning");
+    if (!scanResp || scanResp.offline) {
+      showPageToast("Não foi possível executar o Raio-X i+1 nesta página (backend offline).", "warning");
       return { enabled: false, ...xrayStats };
     }
 
@@ -2489,7 +2847,11 @@
         const norm = WORD_EXACT_RE.test(part) ? normalizeExactWord(part.replace(/’/g, "'")) : "";
         if (norm && unknownSet.has(norm)) {
           const span = document.createElement("span");
-          span.className = XRAY_SPAN_CLASS;
+          span.className = `${XRAY_SPAN_CLASS} sm-xray-word`;
+          span.style.cssText =
+            "display:inline !important;width:auto !important;height:auto !important;float:none !important;" +
+            "margin:0 !important;padding:0 2px !important;font-size:inherit !important;font-weight:inherit !important;" +
+            "line-height:inherit !important;vertical-align:baseline !important;border-radius:3px !important;";
           span.dataset.word = norm;
           span.title = "Clique para capturar card · Alt+Clique marca como conhecida";
           span.textContent = part;
@@ -2681,7 +3043,7 @@
         hoverTooltipEl.innerHTML = `<div class="sm-ht-head"><span class="sm-ht-word">${escapeHtml(word)}</span><span class="sm-ht-ipa">consultando...</span></div>`;
         positionHoverTooltip(x, y);
 
-        chrome.runtime.sendMessage({ type: "SM_QUICK_LOOKUP", word }, (resp) => {
+        chrome.runtime.sendMessage({ type: "SM_QUICK_LOOKUP", word, lang: getEffectiveTabLang() }, (resp) => {
           if (seq !== altHoverSeq) return;
           if (chrome.runtime.lastError || !resp || !resp.ok) {
             hoverTooltipEl.innerHTML = `<div class="sm-ht-head"><span class="sm-ht-word">${escapeHtml(word)}</span></div><div class="sm-ht-def" style="color:#92400e;">Sentence Miner offline — use + Capturar Card para enfileirar.</div><div class="sm-ht-actions"><button type="button" class="sm-ht-btn" data-ht-audio>🔊 Ouvir</button><button type="button" class="sm-ht-btn primary" data-ht-capture>+ Capturar Card</button></div>`;
@@ -2719,6 +3081,26 @@
     }
   }
 
+  function detectYoutubeContentType() {
+    try {
+      if (window.location.hostname === "music.youtube.com") return "music";
+      const genreMeta = document.querySelector('meta[itemprop="genre"]');
+      if (genreMeta && /music/i.test(genreMeta.getAttribute("content") || "")) return "music";
+      const titleEl =
+        document.querySelector("ytd-watch-metadata h1 yt-formatted-string") ||
+        document.querySelector("h1.ytd-watch-metadata");
+      const titleTxt = String((titleEl && titleEl.textContent) || document.title || "");
+      if (/\b(official\s*(music\s*)?video|lyrics?|official\s*audio|clip\s*officiel|videoclipe|mv|feat\.|ft\.)\b/i.test(titleTxt)) {
+        return "music";
+      }
+      const descText = String((document.querySelector("ytd-watch-metadata #description-inner") || {}).textContent || "").slice(0, 600);
+      if (/\b(provided to youtube by|auto-generated by youtube|music in this video)\b/i.test(descText)) {
+        return "music";
+      }
+    } catch (_e) {}
+    return "video";
+  }
+
   function injectYoutubeStudyButton() {
     if (!isYoutubeHost()) return;
     if (!window.location.pathname.startsWith("/watch")) return;
@@ -2730,36 +3112,60 @@
       document.querySelector("#top-level-buttons-computed");
     if (!actionsContainer) return;
 
+    const detectedType = detectYoutubeContentType();
     const btn = document.createElement("button");
     btn.id = "sm-yt-music-import-btn";
     btn.type = "button";
     btn.className = "sm-yt-study-btn";
-    btn.textContent = "🎵 Estudar no SentenceMiner";
-    btn.title = "Importar áudio, capa e letra sincronizada desta música no Sentence Miner";
+    btn.textContent = detectedType === "music" ? "🎵 Estudar no SentenceMiner" : "🎬 Estudar no SentenceMiner";
+    btn.title =
+      detectedType === "music"
+        ? "Importar áudio, capa e letra sincronizada desta música no Sentence Miner"
+        : "Importar legendas sincronizadas deste vídeo para o Leitor Interativo do Sentence Miner";
 
     btn.addEventListener("click", (ev) => {
       ev.preventDefault();
       ev.stopPropagation();
       if (btn.disabled) return;
+      const contentType = detectYoutubeContentType();
+      const ytTitleEl =
+        document.querySelector("ytd-watch-metadata h1 yt-formatted-string") ||
+        document.querySelector("h1.ytd-watch-metadata");
+      const ytTitle = String((ytTitleEl && ytTitleEl.textContent) || document.title || "")
+        .replace(/\s*-\s*YouTube\s*$/i, "")
+        .trim();
       btn.disabled = true;
       btn.textContent = "⏳ Importando...";
       chrome.runtime.sendMessage(
-        { type: "SM_IMPORT_YOUTUBE_MUSIC", url: window.location.href },
+        {
+          type: "SM_IMPORT_YOUTUBE_MUSIC",
+          url: window.location.href,
+          contentType,
+          lang: activeTargetLang,
+          title: ytTitle,
+        },
         (resp) => {
           btn.disabled = false;
+          const resetLabel = contentType === "music" ? "🎵 Estudar no SentenceMiner" : "🎬 Estudar no SentenceMiner";
           if (chrome.runtime.lastError || !resp || !resp.ok) {
-            btn.textContent = "🎵 Estudar no SentenceMiner";
+            btn.textContent = resetLabel;
             showPageToast(
               (resp && resp.error) || "Erro ao importar vídeo no Sentence Miner.",
               resp && resp.offline ? "warning" : "error"
             );
             return;
           }
-          const title = (resp.data && resp.data.title) || "Música";
+          const isVideo = resp.data && resp.data.content_type === "video";
+          const title = (resp.data && resp.data.title) || (isVideo ? "Vídeo" : "Música");
           btn.textContent = "✓ Enviado ao SentenceMiner";
-          showPageToast(`🎵 "${title}" importada para estudo no Sentence Miner!`, "success");
+          showPageToast(
+            isVideo
+              ? `🎬 "${title}" importado para o Leitor Interativo (Vídeo)!`
+              : `🎵 "${title}" importada para estudo no Sentence Miner!`,
+            "success"
+          );
           setTimeout(() => {
-            btn.textContent = "🎵 Estudar no SentenceMiner";
+            btn.textContent = resetLabel;
           }, 4000);
         }
       );
@@ -2944,8 +3350,11 @@
       readDomCaptionText: (player) => {
         const root = player || document.getElementById("movie_player");
         if (!root) return "";
+        const segs = root.querySelectorAll(".ytp-caption-window-container .ytp-caption-segment");
+        const txt = readElementsJoinedText(segs);
+        if (txt) return txt;
         return readElementsJoinedText(
-          root.querySelectorAll(".ytp-caption-window-container .ytp-caption-segment")
+          root.querySelectorAll(".ytp-caption-window-container .caption-visual-line")
         );
       },
       getSourceUrl: (video) => buildYoutubeTimestampUrl(video ? video.currentTime : 0),
@@ -3375,10 +3784,6 @@
       return matchedTexts.join(" ").replace(/\s+/g, " ").trim();
     }
 
-    function clearEl(el) {
-      while (el && el.firstChild) el.removeChild(el.firstChild);
-    }
-
     function showOvToast(msg) {
       if (!ovToastEl) return;
       ovToastEl.textContent = String(msg || "");
@@ -3411,10 +3816,12 @@
       });
       if (video.textTracks && typeof video.textTracks.addEventListener === "function") {
         video.textTracks.addEventListener("addtrack", () => {
+          clearLangDetectBuffer();
           syncVideoTextTracks(video);
           onCaptionMutation();
         });
         video.textTracks.addEventListener("change", () => {
+          clearLangDetectBuffer();
           syncVideoTextTracks(video);
           ovActiveTextTrackCueText = readTextTracksCaptionText(video);
           onCaptionMutation();
@@ -3709,6 +4116,7 @@
       // Preserve existing Shadow DOM & active popover seamlessly across Fullscreen / wrapper moves
       if (ovHostEl && ovShadowRoot) {
         ovPlayerEl = targetPlayer;
+        ovHostEl.setAttribute("data-sm-theme", resolveEffectiveTheme());
         if (ovHostEl.parentElement !== mountTarget) {
           mountTarget.appendChild(ovHostEl);
         }
@@ -3811,17 +4219,19 @@
         }
 
         .sm-sub-box {
-          background: var(--sm-sub-bg);
-          backdrop-filter: blur(8px);
-          -webkit-backdrop-filter: blur(8px);
-          border: 1px solid var(--sm-sub-border);
-          border-radius: 12px;
-          padding: 10px 16px 11px;
-          box-shadow: 0 12px 32px rgba(0, 0, 0, 0.42);
-          display: flex;
-          flex-direction: column;
-          align-items: center;
-          gap: 5px;
+          background: var(--sm-sub-bg, rgba(15, 23, 42, 0.88)) !important;
+          backdrop-filter: blur(8px) !important;
+          -webkit-backdrop-filter: blur(8px) !important;
+          border: 1px solid var(--sm-sub-border, rgba(148, 163, 184, 0.28)) !important;
+          border-radius: 12px !important;
+          padding: 10px 16px 11px !important;
+          box-shadow: 0 12px 32px rgba(0, 0, 0, 0.42) !important;
+          display: flex !important;
+          flex-direction: column !important;
+          align-items: center !important;
+          gap: 5px !important;
+          visibility: visible !important;
+          opacity: 1 !important;
           transition: border-color 0.15s ease, background 0.15s ease;
         }
 
@@ -3960,6 +4370,13 @@
           background: rgba(16, 185, 129, 0.18);
           border: 1px solid rgba(16, 185, 129, 0.45);
           color: var(--sm-known-text);
+          border-radius: 5px;
+          padding: 1px 5px;
+        }
+        .sm-cue-word.sm-false-friend {
+          background: rgba(168, 85, 247, 0.24) !important;
+          border: 1px solid rgba(192, 132, 252, 0.75) !important;
+          border-bottom: 2px solid #c084fc !important;
           border-radius: 5px;
           padding: 1px 5px;
         }
@@ -4746,7 +5163,7 @@
         reversoListEl.appendChild(loading);
         positionOvPopover(anchorEl);
 
-        chrome.runtime.sendMessage({ type: "FETCH_REVERSO_EXAMPLES", term: rawTerm }, (resp) => {
+        chrome.runtime.sendMessage({ type: "FETCH_REVERSO_EXAMPLES", term: rawTerm, lang: getEffectiveTabLang() }, (resp) => {
           if (chrome.runtime.lastError || !resp || !resp.ok) {
             clearEl(reversoListEl);
             const errEl = document.createElement("div");
@@ -4783,6 +5200,7 @@
           term: rawTerm,
           sentence: activeSentence,
           card_mode: mode,
+          lang: getEffectiveTabLang(),
           source_url: getOverlaySourceUrl(video),
           source_title: getOverlaySourceTitle(),
           translation_override: activeSentencePt || "",
@@ -4826,7 +5244,7 @@
       const shangrilaBtn = document.createElement("button");
       shangrilaBtn.type = "button";
       shangrilaBtn.className = "sm-pop-btn sm-pop-btn-shangrila";
-      shangrilaBtn.textContent = "+ Shangrila (PT→EN)";
+      shangrilaBtn.textContent = `+ Shangrila (PT→${String(getEffectiveTabLang()).toUpperCase()})`;
       shangrilaBtn.addEventListener("click", (ev) => {
         ev.stopPropagation();
         sendOvCard("shangrila", shangrilaBtn, "Shangrila");
@@ -4907,7 +5325,7 @@
       }
 
       chrome.runtime.sendMessage(
-        { type: "SM_OVERLAY_QUICK_LOOKUP", word: cleanTerm, sentence },
+        { type: "SM_OVERLAY_QUICK_LOOKUP", word: cleanTerm, sentence, lang: getEffectiveTabLang() },
         (resp) => {
           if (seq !== ovLookupSeq) return;
           if (chrome.runtime.lastError || !resp || !resp.ok) {
@@ -5004,10 +5422,16 @@
         return;
       }
 
-      ovHostEl.style.display = "block";
+      ovHostEl.style.setProperty("display", "block", "important");
+      ovHostEl.style.setProperty("visibility", "visible", "important");
+      ovHostEl.style.setProperty("opacity", "1", "important");
       ovWrapEl.style.display = "flex";
-      setOvHtmlActive(true);
       clearEl(ovEnLineEl);
+      try {
+        detectAndPromptLanguage(clean, ovObservedVideoEl);
+      } catch (err) {
+        console.warn("[SentenceMiner] detectAndPromptLanguage error:", err);
+      }
 
       const parts = clean.split(WORD_SPLIT_RE);
       const unseenNorms = [];
@@ -5028,6 +5452,10 @@
         span.textContent = part;
 
         if (norm) {
+          if (pageFalseFriendsMap && pageFalseFriendsMap[norm]) {
+            span.classList.add("sm-false-friend");
+            span.title = `⚠️ Falso cognato: '${part}' significa ${pageFalseFriendsMap[norm]}`;
+          }
           if (ovKnownMap.has(norm)) {
             span.classList.add(ovKnownMap.get(norm) ? "sm-known" : "sm-unknown");
           } else if (pageKnownWordsSet.has(norm)) {
@@ -5114,6 +5542,11 @@
           });
         });
       }
+      if (ovEnLineEl.textContent && ovEnLineEl.textContent.trim().length > 0 && ovHostEl.isConnected) {
+        setOvHtmlActive(true);
+      } else {
+        setOvHtmlActive(false);
+      }
     }
 
     function readNativeCaptionText() {
@@ -5172,9 +5605,7 @@
       }
 
       const nextText = readNativeCaptionText();
-      if (nextText) {
-        setOvHtmlActive(true);
-      } else if (!isPinned && !ovSelectedPhraseText && !isHoveringOvUI()) {
+      if (!nextText && !isPinned && !ovSelectedPhraseText && !isHoveringOvUI()) {
         setOvHtmlActive(false);
         if (ovHostEl) ovHostEl.style.display = "none";
       }
@@ -5506,6 +5937,7 @@
       ovCurrentSubtitle = "";
       ovLastAutoPausedCue = "";
       ovActiveTextTrackCueText = "";
+      clearLangDetectBuffer();
       clearOvSelectionBar();
       hideOvPopover(true);
       setTimeout(ensureOvMounted, 350);
@@ -5515,7 +5947,37 @@
     window.addEventListener("popstate", onSpaNav);
   }
 
-  initOptionalPageHighlighting();
-  initYoutubeIntegration();
-  initUniversalVideoOverlay();
+  try {
+    chrome.runtime.sendMessage({ type: "GET_EXTENSION_STATE" }, (res) => {
+      if (!chrome.runtime.lastError && res && (res.desktop_target_lang || res.target_lang)) {
+        desktopTargetLang = String(res.desktop_target_lang || res.target_lang).trim().toLowerCase();
+        if (res.false_friends && typeof res.false_friends === "object") {
+          pageFalseFriendsMap = res.false_friends;
+        }
+        if (!tabLang && !detectedLang) {
+          activeTargetLang = desktopTargetLang;
+        }
+      }
+    });
+  } catch (_err) {
+    // ignore
+  }
+
+  try {
+    const curHost = String(window.location.hostname || "").toLowerCase();
+    chrome.storage.local.get(["disabled_sites"], (res) => {
+      const list = Array.isArray(res && res.disabled_sites) ? res.disabled_sites : [];
+      if (curHost && list.includes(curHost)) {
+        siteDisabled = true;
+        return;
+      }
+      initOptionalPageHighlighting();
+      initYoutubeIntegration();
+      initUniversalVideoOverlay();
+    });
+  } catch (_err) {
+    initOptionalPageHighlighting();
+    initYoutubeIntegration();
+    initUniversalVideoOverlay();
+  }
 })();

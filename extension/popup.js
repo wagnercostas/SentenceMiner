@@ -3,6 +3,8 @@ const STORAGE_HIGHLIGHT_KEY = "sm_highlight_known";
 const STORAGE_THEME_MODE_KEY = "sm_theme_mode";
 const STORAGE_OVERLAY_ENABLED_KEY = "sm_cinema_overlay_enabled";
 const STORAGE_OVERLAY_KNOWN_PILLS_KEY = "sm_cinema_highlight_known";
+const STORAGE_DISABLED_SITES_KEY = "disabled_sites";
+const STORAGE_DIRECTION_KEY = "sm_card_direction";
 
 const statusDot = document.getElementById("status-dot");
 const statusText = document.getElementById("status-text");
@@ -10,11 +12,15 @@ const refreshBtn = document.getElementById("refresh-status-btn");
 const dailyGoalPill = document.getElementById("daily-goal-pill");
 const themeButtons = document.querySelectorAll("[data-theme-mode]");
 const modeButtons = document.querySelectorAll("[data-default-mode]");
+const directionButtons = document.querySelectorAll("[data-card-direction]");
+const disableSiteToggle = document.getElementById("disable-site-toggle");
+const disableSiteHostEl = document.getElementById("disable-site-host");
 const overlayEnabledToggle = document.getElementById("overlay-enabled-toggle");
 const overlayKnownPillsToggle = document.getElementById("overlay-known-pills-toggle");
 const highlightToggle = document.getElementById("highlight-known-toggle");
 const xrayToggle = document.getElementById("xray-scanner-toggle");
 const xraySubText = document.getElementById("xray-sub-text");
+const popupLangSelect = document.getElementById("popup-lang-select");
 const sendPageBtn = document.getElementById("send-page-reader-btn");
 const sendPageFeedback = document.getElementById("send-page-feedback");
 const quizNavEl = document.getElementById("quiz-nav");
@@ -80,6 +86,16 @@ function syncModeUI(mode) {
   });
 }
 
+function syncDirectionUI(dir, lang = "en") {
+  const cleanDir = dir === "target_to_pt" || dir === "audio_only" ? dir : "pt_to_target";
+  directionButtons.forEach((btn) => {
+    btn.classList.toggle("active", btn.dataset.cardDirection === cleanDir);
+  });
+  document.querySelectorAll(".popup-dir-lang").forEach((el) => {
+    el.textContent = String(lang || "en").toUpperCase();
+  });
+}
+
 function loadPreferences() {
   chrome.storage.local.get(
     [
@@ -87,11 +103,14 @@ function loadPreferences() {
       STORAGE_HIGHLIGHT_KEY,
       STORAGE_THEME_MODE_KEY,
       STORAGE_OVERLAY_ENABLED_KEY,
-      STORAGE_OVERLAY_KNOWN_PILLS_KEY
+      STORAGE_OVERLAY_KNOWN_PILLS_KEY,
+      STORAGE_DIRECTION_KEY
     ],
     (res) => {
       const mode = res && res[STORAGE_MODE_KEY] === "monolingue" ? "monolingue" : "shangrila";
       syncModeUI(mode);
+      const dir = (res && res[STORAGE_DIRECTION_KEY]) || "pt_to_target";
+      syncDirectionUI(dir, (popupLangSelect && popupLangSelect.value) || "en");
 
       const themeMode = (res && res[STORAGE_THEME_MODE_KEY]) || "auto";
       applyThemeMode(themeMode);
@@ -417,7 +436,125 @@ if (highlightToggle) {
 
 refreshBtn.addEventListener("click", checkStatusAndSummary);
 
+function initDisabledSiteToggle() {
+  if (!disableSiteToggle) return;
+  chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
+    const tab = tabs && tabs[0];
+    let hostname = "";
+    try {
+      hostname = tab && tab.url ? new URL(tab.url).hostname.toLowerCase() : "";
+    } catch (_e) {
+      hostname = "";
+    }
+    if (!hostname) {
+      if (disableSiteHostEl) disableSiteHostEl.textContent = "Página interna / indisponível";
+      disableSiteToggle.disabled = true;
+      return;
+    }
+    if (disableSiteHostEl) disableSiteHostEl.textContent = hostname;
+    chrome.storage.local.get([STORAGE_DISABLED_SITES_KEY], (res) => {
+      const list = Array.isArray(res && res[STORAGE_DISABLED_SITES_KEY]) ? res[STORAGE_DISABLED_SITES_KEY] : [];
+      disableSiteToggle.checked = list.includes(hostname);
+    });
+    disableSiteToggle.addEventListener("change", () => {
+      const shouldDisable = Boolean(disableSiteToggle.checked);
+      chrome.storage.local.get([STORAGE_DISABLED_SITES_KEY], (res) => {
+        const prev = Array.isArray(res && res[STORAGE_DISABLED_SITES_KEY]) ? res[STORAGE_DISABLED_SITES_KEY] : [];
+        const nextSet = new Set(prev.map((h) => String(h || "").toLowerCase()).filter(Boolean));
+        if (shouldDisable) nextSet.add(hostname);
+        else nextSet.delete(hostname);
+        const nextArr = Array.from(nextSet);
+        chrome.storage.local.set({ [STORAGE_DISABLED_SITES_KEY]: nextArr }, () => {
+          if (tab && tab.id) {
+            chrome.tabs.sendMessage(
+              tab.id,
+              { type: "SM_SET_SITE_DISABLED", disabled: shouldDisable, hostname },
+              () => {
+                void chrome.runtime.lastError;
+              }
+            );
+          }
+        });
+      });
+    });
+  });
+}
+
+directionButtons.forEach((btn) => {
+  btn.addEventListener("click", () => {
+    const raw = btn.dataset.cardDirection;
+    const dir = raw === "target_to_pt" || raw === "audio_only" ? raw : "pt_to_target";
+    chrome.storage.local.set({ [STORAGE_DIRECTION_KEY]: dir }, () => {
+      syncDirectionUI(dir, (popupLangSelect && popupLangSelect.value) || "en");
+      chrome.runtime.sendMessage({ type: "SET_CARD_DIRECTION", card_direction: dir }, () => {
+        void chrome.runtime.lastError;
+      });
+    });
+  });
+});
+
+function refreshLangDiagnosticLine(desktopLang) {
+  const diagEl = document.getElementById("popup-lang-diag");
+  if (!diagEl) return;
+  const deskUpper = String(desktopLang || "en").toUpperCase();
+  chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
+    const tab = tabs && tabs[0];
+    if (!tab || !tab.id) {
+      diagEl.textContent = `Aba: -- · Desktop: ${deskUpper}`;
+      return;
+    }
+    chrome.tabs.sendMessage(tab.id, { type: "SM_GET_TAB_LANG_DIAG" }, (res) => {
+      if (chrome.runtime.lastError || !res) {
+        diagEl.textContent = `Aba: aguardando... · Desktop: ${deskUpper}`;
+        return;
+      }
+      const rawTab = String(res.tab_lang || "").trim();
+      if (!rawTab) {
+        diagEl.textContent = `Aba: aguardando... · Desktop: ${deskUpper}`;
+        return;
+      }
+      const tLang = rawTab.toUpperCase();
+      const confPct = typeof res.confidence === "number" && res.confidence > 0 ? ` (${Math.round(res.confidence * 100)}%)` : "";
+      diagEl.textContent = `Aba: ${tLang}${confPct} · Desktop: ${deskUpper}`;
+    });
+  });
+}
+
+function syncPopupTargetLang() {
+  if (!popupLangSelect) return;
+  chrome.runtime.sendMessage({ type: "GET_EXTENSION_STATE" }, (res) => {
+    if (chrome.runtime.lastError || !res) return;
+    const lang = String(res.desktop_target_lang || res.target_lang || "en").trim().toLowerCase();
+    if (!Array.from(popupLangSelect.options).some((o) => o.value === lang)) {
+      const opt = document.createElement("option");
+      opt.value = lang;
+      opt.textContent = `🌐 ${lang.toUpperCase()}`;
+      popupLangSelect.appendChild(opt);
+    }
+    popupLangSelect.value = lang;
+    const dir = res.card_direction || "pt_to_target";
+    chrome.storage.local.set({ [STORAGE_DIRECTION_KEY]: dir });
+    syncDirectionUI(dir, lang);
+    refreshLangDiagnosticLine(lang);
+  });
+}
+
+if (popupLangSelect) {
+  popupLangSelect.addEventListener("change", () => {
+    const newLang = popupLangSelect.value;
+    syncDirectionUI(
+      document.querySelector("[data-card-direction].active")?.dataset.cardDirection || "pt_to_target",
+      newLang
+    );
+    chrome.runtime.sendMessage({ type: "SET_TARGET_LANG", lang: newLang }, () => {
+      checkStatusAndSummary();
+    });
+  });
+}
+
 applyThemeMode("auto");
 loadPreferences();
+initDisabledSiteToggle();
+syncPopupTargetLang();
 checkStatusAndSummary();
 syncXrayStateFromActiveTab();

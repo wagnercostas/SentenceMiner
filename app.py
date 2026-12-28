@@ -7,12 +7,15 @@ import ipaddress
 import json
 import mimetypes
 import os
+import random
 import re
 import shutil
 import socket
 import sqlite3
 import sys
+import tempfile
 import time
+import urllib.parse
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Optional
@@ -24,7 +27,7 @@ from fastapi import Body, Depends, FastAPI, File, HTTPException, Query, Request,
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 
 def _ensure_safe_stdio() -> None:
@@ -82,8 +85,10 @@ from audio_service import (
     generate_compound_audio_bytes,
     generate_read_along_tts,
     get_audio_cache_dir,
+    get_default_voice_for_lang,
     get_dictation_audio_cache_path,
     get_read_along_audio_path,
+    list_voices_for_lang,
     normalize_speech_rate,
     normalize_voice,
     synthesize_mp3_bytes,
@@ -91,8 +96,10 @@ from audio_service import (
 from ingest_service import (
     _find_cached_music_audio,
     clean_subtitle_noise,
+    download_youtube_video_audio,
     extract_article_from_url,
     extract_youtube_transcript,
+    extract_youtube_transcript_with_meta,
     extract_youtube_transcript_with_segments,
     get_music_cache_dir,
     ingest_youtube_music,
@@ -101,15 +108,28 @@ from ingest_service import (
     parse_subtitle_with_segments,
 )
 from nlp_service import (
+    IRREGULAR_VERBS_DB,
+    build_irregular_default_sentence,
     detect_false_friend,
+    detect_language,
+    detect_separable_phrasal_verbs,
     ensure_nltk_resources,
+    evaluate_paraphrase_attempt,
+    extract_lexical_words,
     fast_lemma_variants,
     fetch_dictionary_info,
     fetch_reverso_examples,
     fetch_tatoeba_examples,
+    find_paraphrase_target_in_sentence,
     get_collocations,
+    get_false_friends_map,
+    get_grammar_cloze_lexicon,
+    get_irregular_accepted_answers,
     get_lemma,
+    get_synonyms_with_nuance,
     lookup_term_context,
+    normalize_lang_code,
+    sanitize_adlibs_and_stage_cues,
     translate_to_pt,
 )
 
@@ -119,12 +139,30 @@ APP_DATA_DIR.mkdir(parents=True, exist_ok=True)
 DB_PATH = APP_DATA_DIR / "vocab.db"
 LEGACY_DB_PATH = BASE_DIR / "vocab.db"
 STATIC_DIR = Path(get_resource_path("static"))
-ANKI_CONNECT_URL = "http://127.0.0.1:8765"
+ANKI_CONNECT_URL = "http://127.0.0.1:8766"
 ANKI_DECK_NAME = "Sentence Mining"
 ANKI_MODEL_NAME = "Shangrila"
 ANKI_MONOLINGUAL_MODEL_NAME = "Shangrila Monolingue"
 DEFAULT_CARD_MODE = "shangrila"
 ANKI_LEXICAL_CACHE_TTL = 300.0
+DEFAULT_TARGET_LANG = "en"
+
+DEFAULT_LANG_DECKS: dict[str, str] = {
+    "en": "Sentence Mining",
+    "es": "Sentence Mining - Espanhol",
+    "fr": "Sentence Mining - Francês",
+    "de": "Sentence Mining - Alemão",
+    "it": "Sentence Mining - Italiano",
+    "ru": "Sentence Mining - Russo",
+    "ko": "Sentence Mining - Coreano",
+    "nl": "Sentence Mining - Holandês",
+    "pl": "Sentence Mining - Polonês",
+}
+
+
+def get_default_deck_for_lang(lang: str) -> str:
+    clean = normalize_lang_code(lang)
+    return DEFAULT_LANG_DECKS.get(clean, f"Sentence Mining - {clean.upper()}")
 
 UNIFIED_ANKI_CSS = """.card {
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
@@ -257,6 +295,51 @@ hr#answer {
 
 MONOLINGUAL_MODEL_CSS = UNIFIED_ANKI_CSS
 
+DEFAULT_CARD_DIRECTION = "pt_to_target"
+
+
+def normalize_card_direction(raw: Optional[str]) -> str:
+    clean = str(raw or "").strip().lower()
+    if clean in ("target_to_pt", "audio_only"):
+        return clean
+    return "pt_to_target"
+
+
+def compute_auto_tier_info(
+    known_count: int, auto_enabled: bool = True, unknown_in_sentence: int = 0
+) -> dict:
+    if known_count < 500:
+        tier = "beginner"
+        suggested = "pt_to_target"
+    elif known_count < 2000:
+        tier = "intermediate"
+        suggested = "target_to_pt"
+    else:
+        tier = "advanced"
+        suggested = "monolingual"
+
+    if unknown_in_sentence >= 3:
+        if suggested == "monolingual":
+            suggested = "target_to_pt"
+        elif suggested == "target_to_pt":
+            suggested = "pt_to_target"
+
+    return {
+        "known_count": int(known_count),
+        "auto_tier": tier,
+        "suggested_card_mode": suggested,
+        "auto_card_tier": bool(auto_enabled),
+    }
+
+
+SHANGRILA_CARD_FRONT = """<div class="front-prompt">{{Front}}</div>"""
+
+SHANGRILA_CARD_BACK = """{{FrontSide}}
+<hr id=answer>
+<div class="back-answer">{{Back}}</div>
+{{#Audio}}<div style="margin-top:12px;">{{Audio}}</div>{{/Audio}}
+{{#description}}<div class="desc-box">{{description}}</div>{{/description}}"""
+
 MONOLINGUAL_CARD_FRONT = """<div class="sentence-cloze">{{Sentence}}</div>
 {{#Definition}}<div class="def-box">{{Definition}}</div>{{/Definition}}
 {{type:Word}}"""
@@ -292,15 +375,24 @@ class WordBoundaryItem(BaseModel):
     end: float
 
 
+class SentenceTimingItem(BaseModel):
+    sentence_index: int
+    start: float
+    end: float
+    text: str = ""
+
+
 class ReadAlongRequest(BaseModel):
     text: str = Field(..., min_length=1)
     voice: str = DEFAULT_VOICE
     rate: str = DEFAULT_SPEECH_RATE
+    sentences: list[str] = Field(default_factory=list)
 
 
 class ReadAlongResponse(BaseModel):
     audio_url: str
     boundaries: list[WordBoundaryItem] = Field(default_factory=list)
+    sentence_timings: list[SentenceTimingItem] = Field(default_factory=list)
     cached: bool = False
 
 
@@ -336,6 +428,7 @@ class BookIngestResponse(BaseModel):
 
 
 class LexicalProfileResponse(BaseModel):
+    lang: str = DEFAULT_TARGET_LANG
     known_words: list[str]
     known_lemmas: list[str] = Field(default_factory=list)
     mined_snippets: list[str] = Field(default_factory=list)
@@ -344,20 +437,27 @@ class LexicalProfileResponse(BaseModel):
     db_lemma_count: int = 0
     anki_lemma_count: int = 0
     anki_connected: bool = False
+    known_count: int = 0
+    auto_tier: str = "beginner"
+    suggested_card_mode: str = "pt_to_target"
+    false_friends: dict[str, str] = Field(default_factory=dict)
 
 
 class KnownWordRequest(BaseModel):
     word: str = Field(..., min_length=1)
+    lang: Optional[str] = None
 
 
 class KnownWordResponse(BaseModel):
     word: str
+    lang: str = DEFAULT_TARGET_LANG
     status: str
 
 
 class KnownWordItem(BaseModel):
     id: int
     word: str
+    lang: str = DEFAULT_TARGET_LANG
     source: str = "manual"
     created_at: Optional[str] = None
 
@@ -365,18 +465,21 @@ class KnownWordItem(BaseModel):
 class KnownWordsListResponse(BaseModel):
     total: int
     overall_total: int = 0
+    lang: str = DEFAULT_TARGET_LANG
     items: list[KnownWordItem] = Field(default_factory=list)
 
 
 class BulkKnownWordsRequest(BaseModel):
     words: Optional[list[str]] = None
     text: Optional[str] = None
+    lang: Optional[str] = None
 
 
 class BulkKnownWordsResponse(BaseModel):
     added_count: int
     words_processed: int = 0
     total_known: int
+    lang: str = DEFAULT_TARGET_LANG
     words: list[str] = Field(default_factory=list)
 
 
@@ -435,10 +538,30 @@ class StatsResponse(BaseModel):
 
 class TranslateSnippetRequest(BaseModel):
     text: str = Field(..., min_length=1)
+    lang: Optional[str] = None
 
 
 class TranslateSnippetResponse(BaseModel):
     translation: str
+
+
+class DetectLanguageRequest(BaseModel):
+    text: str = Field(..., min_length=1)
+
+
+class DetectLanguageResponse(BaseModel):
+    lang: str
+    confidence: float
+
+
+class SettingsUpdateRequest(BaseModel):
+    target_lang: Optional[str] = None
+    anki_url: Optional[str] = None
+    onboarding_completed: Optional[bool] = None
+    lang_decks: Optional[dict[str, str]] = None
+    card_direction: Optional[str] = None
+    auto_card_tier: Optional[bool] = None
+    quick_review_mode: Optional[bool] = None
 
 
 class ExamplePair(BaseModel):
@@ -450,6 +573,7 @@ class TextCreate(BaseModel):
     title: str = ""
     content: str = Field(..., min_length=1)
     source_type: str = "text"
+    lang: Optional[str] = None
 
 
 class TextUpdate(BaseModel):
@@ -459,6 +583,8 @@ class TextUpdate(BaseModel):
 
 class UrlIngestRequest(BaseModel):
     url: str = Field(..., min_length=1)
+    lang: Optional[str] = Field(default=None, max_length=16)
+    title: Optional[str] = Field(default=None, max_length=220)
 
 
 class TextResponse(BaseModel):
@@ -482,6 +608,9 @@ class TextResponse(BaseModel):
     comprehension_pct: float = 0.0
     i_plus_1_count: int = 0
     total_words: int = 0
+    lang: str = DEFAULT_TARGET_LANG
+    transcript_lang_mismatch: bool = False
+    actual_lang: str = ""
 
 
 class ItemCreate(BaseModel):
@@ -497,8 +626,10 @@ class ItemCreate(BaseModel):
     speech_rate: str = DEFAULT_SPEECH_RATE
     source_type: Optional[str] = None
     card_mode: str = DEFAULT_CARD_MODE
+    card_direction: Optional[str] = None
     deck_name: str = ANKI_DECK_NAME
     custom_audio_file: str = ""
+    lang: Optional[str] = None
 
 
 class ItemUpdate(BaseModel):
@@ -515,6 +646,7 @@ class ItemUpdate(BaseModel):
     speech_rate: Optional[str] = None
     source_type: Optional[str] = None
     card_mode: Optional[str] = None
+    card_direction: Optional[str] = None
     synced_anki: Optional[bool] = None
     target_deck: Optional[str] = None
     custom_audio_file: Optional[str] = None
@@ -535,6 +667,7 @@ class ItemResponse(BaseModel):
     speech_rate: str = DEFAULT_SPEECH_RATE
     source_type: str = "text"
     card_mode: str = DEFAULT_CARD_MODE
+    card_direction: str = DEFAULT_CARD_DIRECTION
     created_at: Optional[str] = None
     synced_anki: bool = False
     target_deck: str = ""
@@ -543,6 +676,7 @@ class ItemResponse(BaseModel):
     duplicate_count: int = 0
     duplicate_warning: Optional[str] = None
     custom_audio_file: str = ""
+    lang: str = DEFAULT_TARGET_LANG
 
 
 class EnsureModelsResponse(BaseModel):
@@ -568,9 +702,11 @@ class ExtensionCaptureRequest(BaseModel):
     source_title: str = ""
     translation_override: str = ""
     send_immediately: bool = False
-    deck_name: str = ANKI_DECK_NAME
+    deck_name: str = ""
     voice: str = DEFAULT_VOICE
     speech_rate: str = DEFAULT_SPEECH_RATE
+    lang: Optional[str] = None
+    card_direction: Optional[str] = None
 
 
 class ExtensionExamplesResponse(BaseModel):
@@ -633,6 +769,7 @@ class ExtensionQuickLookupResponse(BaseModel):
 class ExtensionQuickLookupPostRequest(BaseModel):
     word: str = Field(..., min_length=1, max_length=120)
     sentence: str = Field("", max_length=1000)
+    lang: Optional[str] = Field(default=None, max_length=16)
 
 
 class ExtensionQuickLookupPostResponse(BaseModel):
@@ -661,6 +798,15 @@ class AutostartResponse(BaseModel):
     command: str = ""
 
 
+class AnkiLifecycleRequest(BaseModel):
+    auto_manage_anki: bool
+
+
+class AnkiLifecycleResponse(BaseModel):
+    auto_manage_anki: bool = True
+    anki_launched_by_sm: bool = False
+
+
 class LookupResponse(BaseModel):
     term: str
     lemma: str
@@ -672,6 +818,8 @@ class LookupResponse(BaseModel):
     examples: list[ExamplePair]
     collocations: list[str] = Field(default_factory=list)
     false_friend_warning: Optional[str] = None
+    is_partial_fallback: bool = False
+    detected_phrasal_verbs: list[dict] = Field(default_factory=list)
 
 
 class CollocationsResponse(BaseModel):
@@ -719,6 +867,9 @@ class DifficultyAnalysisResponse(BaseModel):
 
 class MusicImportRequest(BaseModel):
     url: str = Field(..., min_length=5)
+    content_type: str = Field(default="music", max_length=16)
+    lang: Optional[str] = Field(default=None, max_length=16)
+    title: Optional[str] = Field(default=None, max_length=220)
 
 
 class MusicLyricLine(BaseModel):
@@ -845,6 +996,7 @@ class SendAnkiRequest(BaseModel):
     deck_name: str = ANKI_DECK_NAME
     voice: Optional[str] = None
     rate: Optional[str] = None
+    card_direction: Optional[str] = None
 
 
 class AnkiSyncResponse(BaseModel):
@@ -962,10 +1114,12 @@ def init_db() -> None:
             ("speech_rate", "TEXT DEFAULT '+0%'"),
             ("source_type", "TEXT DEFAULT 'text'"),
             ("card_mode", "TEXT DEFAULT 'shangrila'"),
+            ("card_direction", "TEXT DEFAULT 'pt_to_target'"),
             ("created_at", "TEXT DEFAULT ''"),
             ("synced_anki", "INTEGER NOT NULL DEFAULT 0"),
             ("target_deck", "TEXT NOT NULL DEFAULT ''"),
             ("sent_at", "TIMESTAMP"),
+            ("lang", "TEXT DEFAULT 'en'"),
         ]
         for col_name, col_def in migrations:
             if col_name not in existing_cols:
@@ -987,6 +1141,7 @@ def init_db() -> None:
             ("collection_tag", "TEXT DEFAULT ''"),
             ("last_opened_at", "TEXT DEFAULT ''"),
             ("last_scroll_index", "INTEGER DEFAULT 0"),
+            ("lang", "TEXT DEFAULT 'en'"),
         ]
         for col_name, col_def in text_migrations:
             if col_name not in existing_text_cols:
@@ -1011,9 +1166,11 @@ def init_db() -> None:
             """
             CREATE TABLE IF NOT EXISTS known_vocabulary (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
-                word TEXT UNIQUE NOT NULL,
+                word TEXT NOT NULL,
+                lang TEXT NOT NULL DEFAULT 'en',
                 source TEXT NOT NULL DEFAULT 'manual',
-                created_at TEXT DEFAULT CURRENT_TIMESTAMP
+                created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+                UNIQUE(word, lang)
             )
             """
         )
@@ -1029,6 +1186,42 @@ def init_db() -> None:
                 )
             except sqlite3.OperationalError:
                 pass
+        if "lang" not in existing_known_cols:
+            try:
+                conn.execute(
+                    "ALTER TABLE known_vocabulary ADD COLUMN lang TEXT DEFAULT 'en'"
+                )
+            except sqlite3.OperationalError:
+                pass
+
+        # Migrate legacy known_vocabulary table if it still enforces UNIQUE(word) without lang
+        ddl_row = conn.execute(
+            "SELECT sql FROM sqlite_master WHERE type='table' AND name='known_vocabulary'"
+        ).fetchone()
+        ddl_sql = (ddl_row["sql"] or "") if ddl_row else ""
+        if "UNIQUE(word, lang)" not in ddl_sql and "UNIQUE (word, lang)" not in ddl_sql:
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS known_vocabulary_new (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    word TEXT NOT NULL,
+                    lang TEXT NOT NULL DEFAULT 'en',
+                    source TEXT NOT NULL DEFAULT 'manual',
+                    created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+                    UNIQUE(word, lang)
+                )
+                """
+            )
+            conn.execute(
+                """
+                INSERT OR IGNORE INTO known_vocabulary_new (id, word, lang, source, created_at)
+                SELECT id, word, COALESCE(NULLIF(lang, ''), 'en'),
+                       COALESCE(NULLIF(source, ''), 'manual'), created_at
+                FROM known_vocabulary
+                """
+            )
+            conn.execute("DROP TABLE known_vocabulary")
+            conn.execute("ALTER TABLE known_vocabulary_new RENAME TO known_vocabulary")
 
         conn.execute(
             """
@@ -1084,6 +1277,7 @@ def init_db() -> None:
             ("collection_tag", "TEXT DEFAULT ''"),
             ("last_opened_at", "TEXT DEFAULT ''"),
             ("last_scroll_index", "INTEGER DEFAULT 0"),
+            ("lang", "TEXT DEFAULT 'en'"),
         ]
         for col_name, col_def in music_migrations:
             if col_name not in existing_music_cols:
@@ -1091,6 +1285,15 @@ def init_db() -> None:
                     conn.execute(f"ALTER TABLE music_tracks ADD COLUMN {col_name} {col_def}")
                 except sqlite3.OperationalError:
                     pass
+
+        existing_ts_cols = {
+            row["name"] for row in conn.execute("PRAGMA table_info(translation_sessions)").fetchall()
+        }
+        if "lang" not in existing_ts_cols:
+            try:
+                conn.execute("ALTER TABLE translation_sessions ADD COLUMN lang TEXT DEFAULT 'en'")
+            except sqlite3.OperationalError:
+                pass
 
         conn.execute(
             """
@@ -1130,7 +1333,148 @@ def init_db() -> None:
             """
         )
 
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS irregular_verb_stats (
+                base_verb TEXT PRIMARY KEY,
+                attempts INTEGER NOT NULL DEFAULT 0,
+                correct_count INTEGER NOT NULL DEFAULT 0,
+                error_count INTEGER NOT NULL DEFAULT 0,
+                last_practiced_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )
+            """
+        )
+
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS settings (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL DEFAULT ''
+            )
+            """
+        )
+
+        has_existing_data = (
+            int(conn.execute("SELECT COUNT(*) FROM texts").fetchone()[0] or 0) > 0
+            or int(conn.execute("SELECT COUNT(*) FROM items").fetchone()[0] or 0) > 0
+            or int(conn.execute("SELECT COUNT(*) FROM known_vocabulary").fetchone()[0] or 0) > 0
+        )
+        default_settings = {
+            "target_lang": DEFAULT_TARGET_LANG,
+            "anki_url": ANKI_CONNECT_URL,
+            "onboarding_completed": "1" if has_existing_data else "0",
+            "lang_decks": json.dumps(DEFAULT_LANG_DECKS, ensure_ascii=False),
+        }
+        for s_key, s_val in default_settings.items():
+            conn.execute(
+                "INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)",
+                (s_key, s_val),
+            )
+
+        # Ensure anki_url setting is non-empty
+        cur_anki_url = conn.execute(
+            "SELECT value FROM settings WHERE key = 'anki_url'"
+        ).fetchone()
+        if cur_anki_url and not str(cur_anki_url["value"] or "").strip():
+            conn.execute(
+                "UPDATE settings SET value = ? WHERE key = 'anki_url'",
+                (ANKI_CONNECT_URL,),
+            )
+
+        # Performance & multi-language indexes
+        index_stmts = [
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_known_vocabulary_word_lang ON known_vocabulary(word, lang)",
+            "CREATE INDEX IF NOT EXISTS idx_known_vocabulary_word ON known_vocabulary(word)",
+            "CREATE INDEX IF NOT EXISTS idx_known_vocabulary_lang ON known_vocabulary(lang)",
+            "CREATE INDEX IF NOT EXISTS idx_items_synced_anki ON items(synced_anki)",
+            "CREATE INDEX IF NOT EXISTS idx_items_text_id ON items(text_id)",
+            "CREATE INDEX IF NOT EXISTS idx_items_lang ON items(lang)",
+            "CREATE INDEX IF NOT EXISTS idx_items_created_at ON items(created_at DESC)",
+            "CREATE INDEX IF NOT EXISTS idx_texts_updated ON texts(last_opened_at DESC, id DESC)",
+            "CREATE INDEX IF NOT EXISTS idx_texts_status ON texts(status)",
+            "CREATE INDEX IF NOT EXISTS idx_texts_lang ON texts(lang)",
+            "CREATE INDEX IF NOT EXISTS idx_music_tracks_updated ON music_tracks(last_opened_at DESC, id DESC)",
+            "CREATE INDEX IF NOT EXISTS idx_music_tracks_lang ON music_tracks(lang)",
+        ]
+        for stmt in index_stmts:
+            try:
+                conn.execute(stmt)
+            except sqlite3.OperationalError:
+                pass
+
         conn.commit()
+
+
+def get_setting(key: str, default: str = "") -> str:
+    with get_db_connection() as conn:
+        row = conn.execute("SELECT value FROM settings WHERE key = ?", (key,)).fetchone()
+    if row is None:
+        return default
+    val = str(row["value"] or "")
+    return val if val != "" else default
+
+
+def set_setting(key: str, value: str) -> None:
+    with get_db_connection() as conn:
+        conn.execute(
+            """
+            INSERT INTO settings (key, value) VALUES (?, ?)
+            ON CONFLICT(key) DO UPDATE SET value = excluded.value
+            """,
+            (key, str(value)),
+        )
+        conn.commit()
+
+
+def get_active_lang() -> str:
+    return normalize_lang_code(get_setting("target_lang", DEFAULT_TARGET_LANG))
+
+
+def get_anki_url() -> str:
+    raw = get_setting("anki_url", ANKI_CONNECT_URL).strip()
+    return raw if raw.startswith(("http://", "https://")) else ANKI_CONNECT_URL
+
+
+def get_lang_decks_map() -> dict[str, str]:
+    merged = dict(DEFAULT_LANG_DECKS)
+    raw = get_setting("lang_decks", "")
+    if raw:
+        try:
+            parsed = json.loads(raw)
+            if isinstance(parsed, dict):
+                for k, v in parsed.items():
+                    clean_k = normalize_lang_code(str(k))
+                    clean_v = str(v or "").strip()
+                    if clean_k and clean_v:
+                        merged[clean_k] = clean_v
+        except Exception:
+            pass
+    return merged
+
+
+def get_deck_for_lang(lang: Optional[str] = None) -> str:
+    target = normalize_lang_code(lang or get_active_lang())
+    decks_map = get_lang_decks_map()
+    return decks_map.get(target) or get_default_deck_for_lang(target)
+
+
+def get_all_settings_payload() -> dict:
+    active_lang = get_active_lang()
+    anki_url = get_anki_url()
+    onboarding = get_setting("onboarding_completed", "0") == "1"
+    lang_decks = get_lang_decks_map()
+    return {
+        "target_lang": active_lang,
+        "anki_url": anki_url,
+        "onboarding_completed": onboarding,
+        "lang_decks": lang_decks,
+        "active_deck": get_deck_for_lang(active_lang),
+        "card_direction": normalize_card_direction(
+            get_setting("card_direction", DEFAULT_CARD_DIRECTION)
+        ),
+        "auto_card_tier": get_setting("auto_card_tier", "1") != "0",
+        "quick_review_mode": get_setting("quick_review_mode", "0") == "1",
+    }
 
 
 def parse_examples_json(raw: Optional[str]) -> list[dict]:
@@ -1234,11 +1578,11 @@ def load_common_words() -> list[str]:
 
 
 def _normalize_exact_known_word(raw_value: str) -> str:
-    return str(raw_value or "").strip().lower()
+    return str(raw_value or "").replace("’", "'").strip().lower()
 
 
 def _is_valid_known_word(word: str) -> bool:
-    return bool(word) and bool(re.search(r"[a-zA-Z]", word))
+    return bool(word) and any(ch.isalpha() for ch in word)
 
 
 def _collect_single_word_exact(raw_value: str, target_set: set[str]) -> None:
@@ -1249,8 +1593,8 @@ def _collect_single_word_exact(raw_value: str, target_set: set[str]) -> None:
     parts = clean.split()
     if len(parts) != 1:
         return
-    token = re.sub(r"^[^a-zA-Z'-]+|[^a-zA-Z'-]+$", "", parts[0]).strip().lower()
-    if not token or not re.search(r"[a-zA-Z]", token) or not re.fullmatch(r"[a-z'-]+", token):
+    token = re.sub(r"^[^\w'-]+|[^\w'-]+$", "", parts[0], flags=re.UNICODE).strip("'-").lower()
+    if not token or not any(ch.isalpha() for ch in token) or any(ch.isdigit() for ch in token):
         return
     target_set.add(token)
 
@@ -1301,15 +1645,26 @@ def _extract_anki_note_words(note_info: dict, target_set: set[str]) -> None:
         _collect_single_word_exact(plain, target_set)
 
 
-def _fetch_anki_known_words_sync(force_refresh: bool = False) -> tuple[set[str], bool]:
+def _fetch_anki_known_words_sync(
+    force_refresh: bool = False, lang: Optional[str] = None
+) -> tuple[set[str], bool]:
+    active_lang = normalize_lang_code(lang or get_active_lang())
     now = time.monotonic()
-    if not force_refresh and now < _ANKI_LEXICAL_CACHE["expires_at"]:
+    if (
+        not force_refresh
+        and _ANKI_LEXICAL_CACHE.get("lang") == active_lang
+        and now < _ANKI_LEXICAL_CACHE["expires_at"]
+    ):
         return set(_ANKI_LEXICAL_CACHE["lemmas"]), bool(_ANKI_LEXICAL_CACHE["connected"])
 
     anki_words: set[str] = set()
     connected = False
     try:
-        query = f'note:"{_escape_anki_query(ANKI_MODEL_NAME)}"'
+        if active_lang == "en":
+            query = f'note:"{_escape_anki_query(ANKI_MODEL_NAME)}" -tag:lang::* OR (note:"{_escape_anki_query(ANKI_MODEL_NAME)}" tag:lang::en)'
+        else:
+            target_deck = get_deck_for_lang(active_lang)
+            query = f'tag:lang::{active_lang} OR deck:"{_escape_anki_query(target_deck)}"'
         note_ids = invoke_ankiconnect("findNotes", {"query": query}, timeout=3.5)
         connected = True
         if isinstance(note_ids, list) and note_ids:
@@ -1325,21 +1680,31 @@ def _fetch_anki_known_words_sync(force_refresh: bool = False) -> tuple[set[str],
         connected = False
         anki_words = set()
 
+    _ANKI_LEXICAL_CACHE["lang"] = active_lang
     _ANKI_LEXICAL_CACHE["lemmas"] = set(anki_words)
     _ANKI_LEXICAL_CACHE["connected"] = connected
     _ANKI_LEXICAL_CACHE["expires_at"] = now + ANKI_LEXICAL_CACHE_TTL
     return anki_words, connected
 
 
-def build_lexical_profile_sync(force_refresh: bool = False) -> dict:
+def build_lexical_profile_sync(
+    force_refresh: bool = False, lang: Optional[str] = None
+) -> dict:
+    active_lang = normalize_lang_code(lang or get_active_lang())
     manual_words: set[str] = set()
     db_card_words: set[str] = set()
     mined_snippets_list: list[str] = []
     seen_snippets: set[str] = set()
 
     with get_db_connection() as conn:
-        known_rows = conn.execute("SELECT word FROM known_vocabulary").fetchall()
-        item_rows = conn.execute("SELECT term, sentence FROM items").fetchall()
+        known_rows = conn.execute(
+            "SELECT word FROM known_vocabulary WHERE COALESCE(NULLIF(lang, ''), 'en') = ?",
+            (active_lang,),
+        ).fetchall()
+        item_rows = conn.execute(
+            "SELECT term, sentence FROM items WHERE COALESCE(NULLIF(lang, ''), 'en') = ?",
+            (active_lang,),
+        ).fetchall()
 
     for row in known_rows:
         norm = _normalize_exact_known_word(row["word"])
@@ -1356,11 +1721,18 @@ def build_lexical_profile_sync(force_refresh: bool = False) -> dict:
                 seen_snippets.add(key)
                 mined_snippets_list.append(clean_sent)
 
-    anki_words, anki_connected = _fetch_anki_known_words_sync(force_refresh=force_refresh)
+    anki_words, anki_connected = _fetch_anki_known_words_sync(
+        force_refresh=force_refresh, lang=active_lang
+    )
     combined = sorted(manual_words | db_card_words | anki_words)
-    common_words = load_common_words()
+    common_words = load_common_words() if active_lang == "en" else []
+    tier_info = compute_auto_tier_info(
+        len(combined),
+        auto_enabled=(get_setting("auto_card_tier", "1") != "0"),
+    )
 
     return {
+        "lang": active_lang,
         "known_words": combined,
         "known_lemmas": combined,
         "mined_snippets": mined_snippets_list,
@@ -1369,6 +1741,10 @@ def build_lexical_profile_sync(force_refresh: bool = False) -> dict:
         "db_lemma_count": len(db_card_words),
         "anki_lemma_count": len(anki_words),
         "anki_connected": anki_connected,
+        "known_count": tier_info["known_count"],
+        "auto_tier": tier_info["auto_tier"],
+        "suggested_card_mode": tier_info["suggested_card_mode"],
+        "false_friends": get_false_friends_map(active_lang),
     }
 
 
@@ -1402,6 +1778,9 @@ def row_to_item(
         "card_mode": normalize_card_mode(
             row["card_mode"] if "card_mode" in keys else DEFAULT_CARD_MODE
         ),
+        "card_direction": normalize_card_direction(
+            row["card_direction"] if ("card_direction" in keys and row["card_direction"]) else DEFAULT_CARD_DIRECTION
+        ),
         "created_at": row["created_at"] if "created_at" in keys else None,
         "synced_anki": bool(row["synced_anki"]),
         "target_deck": (row["target_deck"] or "") if "target_deck" in keys else "",
@@ -1410,6 +1789,7 @@ def row_to_item(
         "duplicate_count": duplicate_count,
         "duplicate_warning": duplicate_warning,
         "custom_audio_file": (row["custom_audio_file"] or "") if "custom_audio_file" in keys else "",
+        "lang": normalize_lang_code(row["lang"]) if ("lang" in keys and row["lang"]) else DEFAULT_TARGET_LANG,
     }
 
 
@@ -1441,6 +1821,7 @@ def save_text_record(
     video_id: str = "",
     segments: Optional[list[dict]] = None,
     media_url: str = "",
+    lang: Optional[str] = None,
 ) -> dict:
     clean_content = content.strip()
     if not clean_content:
@@ -1458,19 +1839,20 @@ def save_text_record(
     segments_json = json.dumps(clean_segments, ensure_ascii=False) if clean_segments else ""
     clean_video_id = (video_id or "").strip()
     clean_media_url = (media_url or "").strip()
+    target_lang = normalize_lang_code(lang or get_active_lang())
 
     with get_db_connection() as conn:
         cursor = conn.execute(
             """
-            INSERT INTO texts (title, source_type, content, video_id, segments_json, media_url)
-            VALUES (?, ?, ?, ?, ?, ?)
+            INSERT INTO texts (title, source_type, content, video_id, segments_json, media_url, lang)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
             """,
-            (clean_title, source_type, clean_content, clean_video_id, segments_json, clean_media_url),
+            (clean_title, source_type, clean_content, clean_video_id, segments_json, clean_media_url, target_lang),
         )
         conn.commit()
         row = conn.execute(
             """
-            SELECT id, title, source_type, content, created_at, video_id, segments_json, media_url
+            SELECT id, title, source_type, content, created_at, video_id, segments_json, media_url, lang
             FROM texts
             WHERE id = ?
             """,
@@ -1488,6 +1870,7 @@ def save_text_record(
         "video_id": row["video_id"] or "",
         "segments": parse_segments_json(row["segments_json"]),
         "media_url": row["media_url"] or "",
+        "lang": row["lang"] or target_lang,
     }
 
 
@@ -1949,6 +2332,49 @@ def sync_anki_models_styling_sync(existing_models: Optional[list[str]] = None) -
                 {"model": {"name": target_name, "css": UNIFIED_ANKI_CSS}},
                 timeout=8.0,
             )
+            try:
+                if target_name == ANKI_MODEL_NAME:
+                    existing_tpls = invoke_ankiconnect(
+                        "modelTemplates", {"modelName": ANKI_MODEL_NAME}, timeout=5.0
+                    )
+                    tpl_name = (
+                        next(iter(existing_tpls.keys()))
+                        if isinstance(existing_tpls, dict) and existing_tpls
+                        else "Card 1"
+                    )
+                    invoke_ankiconnect(
+                        "updateModelTemplates",
+                        {
+                            "model": {
+                                "name": ANKI_MODEL_NAME,
+                                "templates": {
+                                    tpl_name: {
+                                        "Front": SHANGRILA_CARD_FRONT,
+                                        "Back": SHANGRILA_CARD_BACK,
+                                    }
+                                },
+                            }
+                        },
+                        timeout=8.0,
+                    )
+                elif target_name == ANKI_MONOLINGUAL_MODEL_NAME:
+                    invoke_ankiconnect(
+                        "updateModelTemplates",
+                        {
+                            "model": {
+                                "name": ANKI_MONOLINGUAL_MODEL_NAME,
+                                "templates": {
+                                    "Card 1: Cloze + Definition -> Word": {
+                                        "Front": MONOLINGUAL_CARD_FRONT,
+                                        "Back": MONOLINGUAL_CARD_BACK,
+                                    }
+                                },
+                            }
+                        },
+                        timeout=8.0,
+                    )
+            except Exception:
+                pass
             updated_models.append(target_name)
 
     return {
@@ -1998,20 +2424,21 @@ def ensure_monolingual_model() -> dict:
 def invoke_ankiconnect(
     action: str, params: Optional[dict] = None, timeout: float = 10.0
 ):
+    anki_url = get_anki_url()
     payload = {
         "action": action,
         "version": 6,
         "params": params or {},
     }
     try:
-        response = requests.post(ANKI_CONNECT_URL, json=payload, timeout=timeout)
+        response = requests.post(anki_url, json=payload, timeout=timeout)
         response.raise_for_status()
         data = response.json()
     except requests.exceptions.RequestException as exc:
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
             detail=(
-                f"Não foi possível conectar ao AnkiConnect em {ANKI_CONNECT_URL}. "
+                f"Não foi possível conectar ao AnkiConnect em {anki_url}. "
                 f"Verifique se o Anki está aberto com o add-on AnkiConnect ativo. ({exc})"
             ),
         ) from exc
@@ -2066,16 +2493,18 @@ def check_anki_duplicate_sync(term: str, deck: str, lemma: Optional[str] = None)
 
 async def _send_single_item_to_anki(
     item_id: int,
-    deck_name: str,
+    deck_name: Optional[str] = None,
     voice: Optional[str] = None,
     rate: Optional[str] = None,
+    card_direction: Optional[str] = None,
 ) -> dict:
     with get_db_connection() as conn:
         row = conn.execute(
             """
             SELECT id, text_id, term, lemma, sentence, translation, ipa, definition,
-                   examples_json, voice, speech_rate, source_type, card_mode, created_at,
-                   synced_anki, target_deck, sent_at, custom_audio_file
+                   examples_json, voice, speech_rate, source_type, card_mode, card_direction,
+                   created_at, synced_anki, target_deck, sent_at, custom_audio_file,
+                   COALESCE(NULLIF(lang, ''), 'en') AS lang
             FROM items
             WHERE id = ?
             """,
@@ -2085,15 +2514,17 @@ async def _send_single_item_to_anki(
     if not row:
         raise HTTPException(status_code=404, detail="Item não encontrado.")
 
-    clean_deck = (deck_name or ANKI_DECK_NAME).strip() or ANKI_DECK_NAME
-    selected_voice = normalize_voice(voice or row["voice"])
+    item_lang = normalize_lang_code(row["lang"] if "lang" in row.keys() else get_active_lang())
+    default_lang_deck = get_deck_for_lang(item_lang)
+    clean_deck = (deck_name or "").strip() or default_lang_deck
+    selected_voice = normalize_voice(voice or row["voice"], lang=item_lang)
     selected_rate = normalize_speech_rate(rate or row["speech_rate"])
     card_mode = normalize_card_mode(row["card_mode"])
 
     translation_pt = (row["translation"] or "").strip()
     if not translation_pt:
         try:
-            translation_pt = await asyncio.to_thread(translate_to_pt, row["sentence"])
+            translation_pt = await asyncio.to_thread(translate_to_pt, row["sentence"], item_lang)
         except Exception:
             translation_pt = ""
         if not translation_pt and card_mode != "monolingue":
@@ -2155,8 +2586,17 @@ async def _send_single_item_to_anki(
         note_tags = ["sentence-miner", "monolingue"]
     else:
         target_model = ANKI_MODEL_NAME
-        front_text = format_anki_front_pt(translation_pt)
-        back_text = format_anki_back_en(
+        card_direction = normalize_card_direction(
+            card_direction
+            if (card_direction and str(card_direction).strip())
+            else (
+                row["card_direction"]
+                if ("card_direction" in row.keys() and row["card_direction"])
+                else get_setting("card_direction", DEFAULT_CARD_DIRECTION)
+            )
+        )
+        pt_text = format_anki_front_pt(translation_pt)
+        target_text = format_anki_back_en(
             term=row["term"],
             sentence=row["sentence"],
         )
@@ -2168,16 +2608,37 @@ async def _send_single_item_to_anki(
             examples=examples,
             lemma=row["lemma"],
         )
-        note_fields = {
-            "Front": front_text,
-            "Back": back_text,
-            "description": description_html,
-            "Audio": "",
-        }
-        note_tags = ["sentence-miner"]
+        if card_direction == "audio_only":
+            note_fields = {
+                "Front": "",
+                "Back": f"{target_text}<br><br>{pt_text}" if pt_text else target_text,
+                "description": description_html,
+                "Audio": "",
+            }
+            audio_target_fields = ["Front"]
+        elif card_direction == "target_to_pt":
+            note_fields = {
+                "Front": target_text,
+                "Back": pt_text,
+                "description": description_html,
+                "Audio": "",
+            }
+            audio_target_fields = ["Front"]
+        else:
+            note_fields = {
+                "Front": pt_text,
+                "Back": target_text,
+                "description": description_html,
+                "Audio": "",
+            }
+            audio_target_fields = ["Audio"]
+        note_tags = ["sentence-miner", f"dir::{card_direction}"]
 
     if normalize_source_type(row["source_type"]) == "music" and "source::music" not in note_tags:
         note_tags.append("source::music")
+    lang_tag = f"lang::{item_lang}"
+    if lang_tag not in note_tags:
+        note_tags.append(lang_tag)
 
     note_id = await asyncio.to_thread(
         invoke_ankiconnect,
@@ -2191,7 +2652,7 @@ async def _send_single_item_to_anki(
                     {
                         "data": audio_base64,
                         "filename": audio_filename,
-                        "fields": ["Audio"],
+                        "fields": audio_target_fields if card_mode != "monolingue" else ["Audio"],
                     }
                 ],
                 "options": {
@@ -2221,7 +2682,8 @@ async def _send_single_item_to_anki(
             """
             SELECT id, text_id, term, lemma, sentence, translation, ipa, definition,
                    examples_json, voice, speech_rate, source_type, card_mode, created_at,
-                   synced_anki, target_deck, sent_at
+                   synced_anki, target_deck, sent_at, custom_audio_file,
+                   COALESCE(NULLIF(lang, ''), 'en') AS lang
             FROM items
             WHERE id = ?
             """,
@@ -2732,8 +3194,12 @@ app.add_middleware(
 
 @app.get("/api/extension/examples", response_model=ExtensionExamplesResponse)
 @app.get("/api/reverso/examples", response_model=ExtensionExamplesResponse)
-async def extension_examples(term: str = Query("")):
+async def extension_examples(
+    term: str = Query(""),
+    lang: Optional[str] = Query(default=None),
+):
     clean_term = " ".join((term or "").strip().split())
+    active_lang = normalize_lang_code(lang or get_active_lang())
     if not clean_term:
         return {
             "term": "",
@@ -2743,10 +3209,12 @@ async def extension_examples(term: str = Query("")):
 
     is_multi_word = len(clean_term.split()) > 1
     query_terms = [clean_term]
+    if clean_term.lower() != clean_term:
+        query_terms.append(clean_term.lower())
     if not is_multi_word:
         try:
-            lemma = await asyncio.to_thread(get_lemma, clean_term)
-            if lemma and lemma.lower() != clean_term.lower():
+            lemma = await asyncio.to_thread(get_lemma, clean_term, active_lang)
+            if lemma and lemma.lower() not in {t.lower() for t in query_terms}:
                 query_terms.append(lemma)
         except Exception:
             pass
@@ -2756,7 +3224,7 @@ async def extension_examples(term: str = Query("")):
 
     try:
         for q in query_terms:
-            examples = await fetch_reverso_examples(q, limit=5)
+            examples = await fetch_reverso_examples(q, limit=5, source_lang=active_lang)
             if examples:
                 source = "reverso"
                 break
@@ -2766,7 +3234,7 @@ async def extension_examples(term: str = Query("")):
     if not examples:
         try:
             for q in query_terms:
-                examples = await fetch_tatoeba_examples(q, limit=5)
+                examples = await fetch_tatoeba_examples(q, limit=5, source_lang=active_lang)
                 if examples:
                     source = "tatoeba"
                     break
@@ -2793,8 +3261,10 @@ async def extension_examples(term: str = Query("")):
 async def reverso_direct_search(
     q: str = Query(""),
     limit: int = Query(8, ge=1, le=12),
+    lang: Optional[str] = Query(default=None),
 ):
     clean_term = " ".join((q or "").strip().split())
+    active_lang = normalize_lang_code(lang or get_active_lang())
     if not clean_term:
         return {
             "term": "",
@@ -2812,6 +3282,7 @@ async def reverso_direct_search(
             "",
             skip_translation=False,
             example_limit=limit,
+            source_lang=active_lang,
         )
         raw_examples = data.get("examples") or []
         cleaned_examples = [
@@ -2830,7 +3301,7 @@ async def reverso_direct_search(
             "term_translation": str(data.get("term_translation") or "").strip(),
             "source": str(data.get("source") or "reverso").strip() or "reverso",
             "examples": cleaned_examples,
-            "false_friend_warning": data.get("false_friend_warning") or detect_false_friend(clean_term, str(data.get("lemma") or "")) or None,
+            "false_friend_warning": data.get("false_friend_warning") or detect_false_friend(clean_term, str(data.get("lemma") or ""), source_lang=active_lang) or None,
         }
     except Exception:
         return {
@@ -2841,7 +3312,7 @@ async def reverso_direct_search(
             "term_translation": "",
             "source": "reverso",
             "examples": [],
-            "false_friend_warning": detect_false_friend(clean_term) or None,
+            "false_friend_warning": detect_false_friend(clean_term, source_lang=active_lang) or None,
         }
 
 
@@ -3071,20 +3542,22 @@ async def get_dictation_audio(
 ):
     with get_db_connection() as conn:
         row = conn.execute(
-            "SELECT id, sentence, voice, speech_rate FROM items WHERE id = ?",
+            "SELECT id, sentence, voice, speech_rate, COALESCE(NULLIF(lang, ''), 'en') AS lang FROM items WHERE id = ?",
             (item_id,),
         ).fetchone()
     if not row:
         raise HTTPException(status_code=404, detail="Item não encontrado para ditado.")
 
     sentence = str(row["sentence"] or "").strip()
-    selected_voice = normalize_voice(voice or row["voice"])
+    item_lang = normalize_lang_code(row["lang"])
+    selected_voice = normalize_voice(voice or row["voice"], lang=item_lang)
     selected_rate = normalize_speech_rate(rate or row["speech_rate"])
     mp3_path = await ensure_dictation_sentence_audio(
         item_id=item_id,
         sentence=sentence,
         voice=selected_voice,
         rate=selected_rate,
+        lang=item_lang,
     )
     safe_mp3 = _safe_resolve_under_dir(get_audio_cache_dir(), os.path.basename(mp3_path.name))
     return FileResponse(str(safe_mp3), media_type="audio/mpeg")
@@ -3097,17 +3570,19 @@ async def fetch_term_collocations(
     term: str = Query(""),
     lemma: str = Query(""),
     limit: int = Query(4, ge=1, le=8),
+    lang: Optional[str] = Query(None),
 ):
     clean_term = " ".join((term or "").strip().split())
     clean_lemma = " ".join((lemma or "").strip().split())
     if not clean_term and not clean_lemma:
         return {"term": "", "lemma": "", "collocations": []}
+    eff_lang = normalize_lang_code(lang or get_active_lang())
     if not clean_lemma and len(clean_term.split()) == 1:
         try:
-            clean_lemma = await asyncio.to_thread(get_lemma, clean_term)
+            clean_lemma = await asyncio.to_thread(get_lemma, clean_term, eff_lang)
         except Exception:
             clean_lemma = clean_term
-    collocations = await get_collocations(clean_term, clean_lemma, limit=limit)
+    collocations = await get_collocations(clean_term, clean_lemma, limit=limit, source_lang=eff_lang)
     return {
         "term": clean_term,
         "lemma": clean_lemma,
@@ -3115,25 +3590,849 @@ async def fetch_term_collocations(
     }
 
 
+# --- Active Production Block 1: Synonyms & Nuance, Paraphrase, Speech Transcribe, Leech Clinic ---
+
+
+class SynonymNuanceItem(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    word: str
+    register_label: str = Field(default="Neutro / Falado", alias="register")
+    definition: str = ""
+    example: str = ""
+
+
+class SynonymsResponse(BaseModel):
+    term: str
+    lemma: str = ""
+    synonyms: list[SynonymNuanceItem] = Field(default_factory=list)
+
+
+class ParaphraseExerciseItem(BaseModel):
+    id: str
+    source_item_id: Optional[int] = None
+    original_sentence: str
+    source_word: str
+    target_synonym: str
+    target_register: str = "Neutro / Falado"
+    target_definition: str = ""
+    translation_pt: str = ""
+    source_label: str = "vocab.db"
+
+
+class ParaphraseQueueResponse(BaseModel):
+    total: int
+    items: list[ParaphraseExerciseItem] = Field(default_factory=list)
+
+
+class ParaphraseCheckRequest(BaseModel):
+    original_sentence: str
+    source_word: str = ""
+    target_synonym: str
+    user_rewrite: str
+
+
+class ParaphraseDiffToken(BaseModel):
+    text: str
+    status: str
+
+
+class ParaphraseCheckResponse(BaseModel):
+    passed: bool
+    score: int
+    target_used: bool
+    matched_form: str = ""
+    source_replaced: bool
+    preservation_pct: int
+    reference_sentence: str
+    feedback: str
+    diff_tokens: list[ParaphraseDiffToken] = Field(default_factory=list)
+
+
+class LeechRescueExampleItem(BaseModel):
+    en: str
+    pt: str
+    audio_url: str
+
+
+class LeechRescueResponse(BaseModel):
+    term: str
+    source: str = "reverso"
+    examples: list[LeechRescueExampleItem] = Field(default_factory=list)
+
+
+_FALLBACK_PARAPHRASE_SENTENCES: list[tuple[str, str]] = [
+    ("She rejected the job offer because the commute was too long.", "Ela recusou a oferta de emprego porque o trajeto era longo demais."),
+    ("They decided to cancel the outdoor concert due to heavy rain.", "Eles decidiram cancelar o show ao ar livre por causa da chuva forte."),
+    ("Please do not postpone your dentist appointment again.", "Por favor, não adie sua consulta ao dentista novamente."),
+    ("We need to investigate the issue before releasing the update.", "Precisamos investigar o problema antes de lançar a atualização."),
+    ("I cannot tolerate this constant noise late at night.", "Não consigo tolerar esse barulho constante tarde da noite."),
+    ("Let us finish the presentation before lunch.", "Vamos terminar a apresentação antes do almoço."),
+    ("She discovered a clever way to reduce monthly expenses.", "Ela descobriu uma maneira inteligente de reduzir despesas mensais."),
+    ("Daily reading will quickly improve your comprehension.", "A leitura diária vai melhorar rapidamente a sua compreensão."),
+]
+
+
+@app.get("/api/synonyms/{term:path}", response_model=SynonymsResponse)
+async def api_get_synonyms(
+    term: str,
+    limit: int = Query(4, ge=1, le=6),
+    lang: Optional[str] = Query(default=None),
+):
+    clean_term = " ".join((term or "").strip().split())
+    if not clean_term:
+        return {"term": "", "lemma": "", "synonyms": []}
+    active_lang = normalize_lang_code(lang or get_active_lang())
+    return await get_synonyms_with_nuance(clean_term, limit=limit, source_lang=active_lang)
+
+
+@app.get("/api/exercises/paraphrase/queue", response_model=ParaphraseQueueResponse)
+async def api_get_paraphrase_queue(limit: int = Query(15, ge=1, le=40)):
+    exercises: list[dict] = []
+    seen_sentences: set[str] = set()
+
+    with get_db_connection() as conn:
+        item_rows = conn.execute(
+            """
+            SELECT id, term, sentence, translation
+            FROM items
+            WHERE sentence IS NOT NULL AND TRIM(sentence) != ''
+            ORDER BY id DESC
+            LIMIT 160
+            """
+        ).fetchall()
+        text_rows = conn.execute(
+            """
+            SELECT id, title, content
+            FROM texts
+            WHERE content IS NOT NULL AND TRIM(content) != ''
+            ORDER BY id DESC
+            LIMIT 25
+            """
+        ).fetchall()
+
+    # 1. Prioritize user's real mined sentences from vocab.db
+    for row in item_rows:
+        if len(exercises) >= limit:
+            break
+        sent = " ".join(str(row["sentence"] or "").strip().split())
+        if len(sent) < 16 or len(sent) > 220:
+            continue
+        key = sent.lower()
+        if key in seen_sentences:
+            continue
+        match = await asyncio.to_thread(find_paraphrase_target_in_sentence, sent)
+        if not match:
+            continue
+        seen_sentences.add(key)
+        exercises.append(
+            {
+                "id": f"item-{row['id']}",
+                "source_item_id": int(row["id"]),
+                "original_sentence": sent,
+                "source_word": match["source_word"],
+                "target_synonym": match["target_synonym"],
+                "target_register": match["target_register"],
+                "target_definition": match["target_definition"],
+                "translation_pt": str(row["translation"] or "").strip(),
+                "source_label": "Card Minerado",
+            }
+        )
+
+    # 2. Supplement with clean sentences from the user's saved library texts
+    if len(exercises) < limit:
+        for t_row in text_rows:
+            if len(exercises) >= limit:
+                break
+            content = str(t_row["content"] or "")
+            raw_sents = re.split(r"(?<=[.!?])\s+|\n+", content)
+            for s in raw_sents:
+                if len(exercises) >= limit:
+                    break
+                sent = " ".join(s.strip().split())
+                word_cnt = len(re.findall(r"[a-zA-Z]+", sent))
+                if word_cnt < 5 or word_cnt > 22 or len(sent) > 190:
+                    continue
+                key = sent.lower()
+                if key in seen_sentences:
+                    continue
+                match = await asyncio.to_thread(find_paraphrase_target_in_sentence, sent)
+                if not match:
+                    continue
+                seen_sentences.add(key)
+                exercises.append(
+                    {
+                        "id": f"text-{t_row['id']}-{len(exercises)}",
+                        "source_item_id": None,
+                        "original_sentence": sent,
+                        "source_word": match["source_word"],
+                        "target_synonym": match["target_synonym"],
+                        "target_register": match["target_register"],
+                        "target_definition": match["target_definition"],
+                        "translation_pt": "",
+                        "source_label": str(t_row["title"] or "Biblioteca")[:42],
+                    }
+                )
+
+    # 3. Guarantee ready-to-practice exercises even on a brand-new database
+    if not exercises:
+        for idx, (sent, pt) in enumerate(_FALLBACK_PARAPHRASE_SENTENCES[:limit]):
+            match = await asyncio.to_thread(find_paraphrase_target_in_sentence, sent)
+            if not match:
+                continue
+            exercises.append(
+                {
+                    "id": f"starter-{idx}",
+                    "source_item_id": None,
+                    "original_sentence": sent,
+                    "source_word": match["source_word"],
+                    "target_synonym": match["target_synonym"],
+                    "target_register": match["target_register"],
+                    "target_definition": match["target_definition"],
+                    "translation_pt": pt,
+                    "source_label": "Exemplo Inicial",
+                }
+            )
+
+    return {"total": len(exercises), "items": exercises[:limit]}
+
+
+@app.post("/api/exercises/paraphrase/check", response_model=ParaphraseCheckResponse)
+async def api_check_paraphrase(payload: ParaphraseCheckRequest):
+    return await asyncio.to_thread(
+        evaluate_paraphrase_attempt,
+        payload.original_sentence,
+        payload.source_word,
+        payload.target_synonym,
+        payload.user_rewrite,
+    )
+
+
+_FASTER_WHISPER_MODEL = None
+_FASTER_WHISPER_UNAVAILABLE = False
+
+
+@app.post("/api/speech/transcribe")
+async def api_speech_transcribe(
+    file: UploadFile = File(...),
+    language: str = Query("en"),
+):
+    """Optional local faster-whisper fallback when browser Web Speech API is unavailable."""
+    global _FASTER_WHISPER_MODEL, _FASTER_WHISPER_UNAVAILABLE
+    if _FASTER_WHISPER_UNAVAILABLE:
+        return {
+            "available": False,
+            "transcript": "",
+            "detail": "faster-whisper não está instalado localmente. Use a Web Speech API do navegador (Chrome/Edge).",
+        }
+
+    try:
+        from faster_whisper import WhisperModel  # type: ignore
+    except ImportError:
+        _FASTER_WHISPER_UNAVAILABLE = True
+        return {
+            "available": False,
+            "transcript": "",
+            "detail": "faster-whisper não está instalado localmente. Use a Web Speech API do navegador (Chrome/Edge).",
+        }
+
+    raw_bytes = await file.read()
+    if not raw_bytes or len(raw_bytes) > 15 * 1024 * 1024:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Arquivo de áudio vazio ou excede o limite de 15 MB.",
+        )
+
+    suffix = os.path.splitext(os.path.basename(file.filename or "speech.webm"))[1] or ".webm"
+    if not re.fullmatch(r"\.[a-zA-Z0-9]{1,6}", suffix):
+        suffix = ".webm"
+
+    def _run_whisper(audio_bytes: bytes, ext: str, lang_code: str) -> str:
+        global _FASTER_WHISPER_MODEL
+        if _FASTER_WHISPER_MODEL is None:
+            _FASTER_WHISPER_MODEL = WhisperModel("tiny.en", device="cpu", compute_type="int8")
+        tmp_path = None
+        try:
+            with tempfile.NamedTemporaryFile(suffix=ext, delete=False) as tf:
+                tf.write(audio_bytes)
+                tmp_path = tf.name
+            segments, _info = _FASTER_WHISPER_MODEL.transcribe(
+                tmp_path,
+                language=(lang_code or "en")[:2],
+                vad_filter=True,
+            )
+            return " ".join(str(seg.text or "").strip() for seg in segments).strip()
+        finally:
+            if tmp_path and os.path.exists(tmp_path):
+                try:
+                    os.unlink(tmp_path)
+                except OSError:
+                    pass
+
+    try:
+        transcript = await asyncio.to_thread(_run_whisper, raw_bytes, suffix, language)
+        return {"available": True, "transcript": transcript, "detail": None}
+    except Exception as exc:
+        return {
+            "available": False,
+            "transcript": "",
+            "detail": f"Falha na transcrição local: {exc}",
+        }
+
+
+@app.get("/api/leeches/rescue/{term:path}", response_model=LeechRescueResponse)
+async def api_rescue_leech_examples(
+    term: str,
+    exclude_sentence: str = Query(""),
+    voice: str = Query(DEFAULT_VOICE),
+):
+    clean_term = " ".join((term or "").strip().split())
+    if not clean_term:
+        return {"term": "", "source": "reverso", "examples": []}
+
+    selected_voice = normalize_voice(voice)
+    exclude_norm = " ".join((exclude_sentence or "").strip().lower().split())
+
+    is_multi = len(clean_term.split()) > 1
+    lemma = clean_term if is_multi else await asyncio.to_thread(get_lemma, clean_term)
+    query_term = clean_term if is_multi else (lemma or clean_term)
+
+    raw_examples = await fetch_reverso_examples(clean_term, limit=12)
+    source = "reverso"
+    if not raw_examples and query_term.lower() != clean_term.lower():
+        raw_examples = await fetch_reverso_examples(query_term, limit=12)
+    if not raw_examples:
+        source = "tatoeba"
+        raw_examples = await fetch_tatoeba_examples(clean_term, limit=12)
+        if not raw_examples and query_term.lower() != clean_term.lower():
+            raw_examples = await fetch_tatoeba_examples(query_term, limit=12)
+
+    term_low = clean_term.lower()
+    lemma_low = (lemma or clean_term).lower()
+    term_parts = [p for p in re.findall(r"[a-zA-Z'-]+", term_low) if p]
+
+    scored: list[tuple[tuple[int, int], dict]] = []
+    seen: set[str] = set()
+    for ex in raw_examples:
+        en = " ".join(str(ex.get("en") or "").strip().split())
+        pt = " ".join(str(ex.get("pt") or "").strip().split())
+        if not en:
+            continue
+        en_low = en.lower()
+        if en_low == exclude_norm or en_low in seen:
+            continue
+        seen.add(en_low)
+
+        words = re.findall(r"[a-zA-Z]+(?:['’-][a-zA-Z]+)*", en)
+        wc = len(words)
+        # Prefer sentences containing exact term (or all parts of a phrasal verb) and short/transparent (5-15 words)
+        has_exact = bool(re.search(rf"\b{re.escape(term_low)}\b", en_low))
+        has_lemma = bool(re.search(rf"\b{re.escape(lemma_low)}\b", en_low))
+        has_parts = all(p in en_low for p in term_parts) if term_parts else False
+
+        match_rank = 0 if has_exact else (1 if has_lemma else (2 if has_parts else 3))
+        ideal_dist = abs(wc - 9) + (15 if wc < 4 or wc > 20 else 0)
+        scored.append(((match_rank, ideal_dist), {"en": en, "pt": pt}))
+
+    scored.sort(key=lambda pair: pair[0])
+    top_3 = [
+        {
+            "en": item["en"],
+            "pt": item["pt"],
+            "audio_url": f"/api/tts?text={urllib.parse.quote(item['en'])}&voice={urllib.parse.quote(selected_voice)}",
+        }
+        for _rank, item in scored[:3]
+    ]
+
+    return {
+        "term": clean_term,
+        "source": source,
+        "examples": top_3,
+    }
+
+
+# =============================================================================
+# Block 2: Separable Phrasal Verbs, Irregular Verbs Trainer, Cloze Lexicon, Micro-Stories
+# =============================================================================
+
+
+class IrregularVerbRecordRequest(BaseModel):
+    base_verb: str
+    correct: bool
+
+
+@app.get("/api/phrasal-verbs/detect")
+def api_detect_separable_phrasal_verbs(sentence: str = Query("")):
+    clean = " ".join((sentence or "").strip().split())
+    if not clean:
+        return {"sentence": "", "matches": []}
+    return {"sentence": clean, "matches": detect_separable_phrasal_verbs(clean)}
+
+
+@app.get("/api/grammar/cloze-lexicon")
+def api_get_grammar_cloze_lexicon():
+    return get_grammar_cloze_lexicon()
+
+
+def _extract_user_sentences_for_irregulars(conn: sqlite3.Connection) -> list[tuple[str, str]]:
+    """Collect real English sentences from items, texts, and music_tracks for irregular verb context matching."""
+    pool: list[tuple[str, str]] = []
+    seen: set[str] = set()
+
+    def _add(sent: str, label: str) -> None:
+        clean = " ".join((sent or "").strip().split())
+        wc = len(re.findall(r"[a-zA-Z]+", clean))
+        if wc < 4 or wc > 24 or len(clean) > 190:
+            return
+        low = clean.lower()
+        if low in seen:
+            return
+        seen.add(low)
+        pool.append((clean, label))
+
+    for row in conn.execute(
+        "SELECT sentence FROM items WHERE sentence IS NOT NULL AND TRIM(sentence) != '' ORDER BY id DESC LIMIT 180"
+    ).fetchall():
+        _add(str(row["sentence"] or ""), "Card Minerado")
+
+    for row in conn.execute(
+        "SELECT title, content FROM texts WHERE content IS NOT NULL AND TRIM(content) != '' ORDER BY id DESC LIMIT 20"
+    ).fetchall():
+        title_lbl = str(row["title"] or "Biblioteca")[:36]
+        for s in re.split(r"(?<=[.!?])\s+|\n+", str(row["content"] or ""))[:40]:
+            _add(s, title_lbl)
+
+    for row in conn.execute(
+        "SELECT title, lyrics_json FROM music_tracks WHERE lyrics_json IS NOT NULL AND lyrics_json != '' ORDER BY id DESC LIMIT 12"
+    ).fetchall():
+        song_lbl = f"🎵 {str(row['title'] or 'Música')[:32]}"
+        try:
+            lines = json.loads(row["lyrics_json"] or "[]")
+            if isinstance(lines, list):
+                for ln in lines[:40]:
+                    if isinstance(ln, dict) and ln.get("text"):
+                        _add(str(ln["text"]), song_lbl)
+        except Exception:
+            pass
+
+    return pool
+
+
+@app.get("/api/exercises/irregular-verbs")
+def api_get_irregular_verbs_exercise(
+    filter: str = Query("all"),
+    limit: int = Query(30, ge=1, le=165),
+):
+    clean_filter = (filter or "all").strip().lower()
+    if clean_filter not in ("all", "in_my_texts", "most_missed"):
+        clean_filter = "all"
+
+    with get_db_connection() as conn:
+        stat_rows = conn.execute(
+            "SELECT base_verb, attempts, correct_count, error_count FROM irregular_verb_stats"
+        ).fetchall()
+        stats_map = {
+            str(r["base_verb"]).lower(): {
+                "attempts": int(r["attempts"] or 0),
+                "correct_count": int(r["correct_count"] or 0),
+                "error_count": int(r["error_count"] or 0),
+            }
+            for r in stat_rows
+        }
+        user_sentences = _extract_user_sentences_for_irregulars(conn)
+
+    # Index user sentences by token for O(1) lookup of irregular past/participle occurrences
+    token_to_sentences: dict[str, list[tuple[str, str]]] = {}
+    for sent, lbl in user_sentences:
+        toks = {t.lower() for t in re.findall(r"[a-zA-Z]+", sent)}
+        for t in toks:
+            bucket = token_to_sentences.setdefault(t, [])
+            if len(bucket) < 3:
+                bucket.append((sent, lbl))
+
+    perfect_aux_re = re.compile(r"\b(?:have|has|had|'ve|'d|been|was|were|is|are|be)\s+(?:not\s+|never\s+|already\s+|just\s+|ever\s+|always\s+)?", re.I)
+
+    enriched: list[dict] = []
+    in_texts_count = 0
+    missed_count = 0
+
+    for entry in IRREGULAR_VERBS_DB:
+        base = entry["base"]
+        past_forms = get_irregular_accepted_answers(entry["past"])
+        part_forms = get_irregular_accepted_answers(entry["participle"])
+        st = stats_map.get(base, {"attempts": 0, "correct_count": 0, "error_count": 0})
+        if st["error_count"] > 0:
+            missed_count += 1
+
+        # Search for real user sentence containing past or participle form (preferring distinctive non-base forms)
+        matched_sent = ""
+        matched_label = ""
+        matched_tense = "past"
+        matched_form_used = ""
+
+        # Check participle forms first if distinctive, then past forms, then base
+        search_order: list[tuple[str, str]] = []
+        for f in sorted(part_forms):
+            if f != base:
+                search_order.append((f, "participle"))
+        for f in sorted(past_forms):
+            if f != base:
+                search_order.append((f, "past"))
+        if base in past_forms:
+            search_order.append((base, "past"))
+
+        for form_tok, cand_tense in search_order:
+            hits = token_to_sentences.get(form_tok)
+            if not hits:
+                continue
+            for sent, lbl in hits:
+                # If form is shared between past & participle, infer tense from auxiliary verb before it
+                inferred_tense = cand_tense
+                if form_tok in past_forms and form_tok in part_forms:
+                    if re.search(rf"(?:have|has|had|'ve|'d|was|were|been)\s+(?:\w+\s+){{0,2}}{re.escape(form_tok)}\b", sent, re.I):
+                        inferred_tense = "participle"
+                    else:
+                        inferred_tense = "past"
+                matched_sent = sent
+                matched_label = lbl
+                matched_tense = inferred_tense
+                matched_form_used = form_tok
+                break
+            if matched_sent:
+                break
+
+        in_user_texts = bool(matched_sent)
+        if in_user_texts:
+            in_texts_count += 1
+
+        if matched_sent and matched_form_used:
+            blank_sentence = re.sub(
+                rf"\b{re.escape(matched_form_used)}\b",
+                "[ ___ ]",
+                matched_sent,
+                count=1,
+                flags=re.IGNORECASE,
+            )
+            full_sentence = matched_sent
+            translation_pt = ""
+            expected_answer = entry["participle"] if matched_tense == "participle" else entry["past"]
+            context_source = matched_label
+        else:
+            # Alternate smoothly between Past Simple and Past Participle across the bank
+            matched_tense = "participle" if (len(enriched) % 2 == 1 and entry["participle"] != entry["past"]) else "past"
+            blank_sentence, translation_pt = build_irregular_default_sentence(entry, matched_tense)
+            primary_form = (entry["participle"] if matched_tense == "participle" else entry["past"]).split("/")[0]
+            full_sentence = blank_sentence.replace("[ ___ ]", primary_form)
+            expected_answer = entry["participle"] if matched_tense == "participle" else entry["past"]
+            context_source = "Banco Natural"
+
+        enriched.append(
+            {
+                "base": base,
+                "past": entry["past"],
+                "participle": entry["participle"],
+                "pt": entry["pt"],
+                "freq": entry["freq"],
+                "attempts": st["attempts"],
+                "correct_count": st["correct_count"],
+                "error_count": st["error_count"],
+                "in_user_texts": in_user_texts,
+                "context_tense": matched_tense,
+                "context_tense_label": "Past Participle" if matched_tense == "participle" else "Past Simple",
+                "blank_sentence": blank_sentence,
+                "full_sentence": full_sentence,
+                "expected_answer": expected_answer,
+                "translation_pt": translation_pt,
+                "context_source": context_source,
+            }
+        )
+
+    if clean_filter == "in_my_texts":
+        filtered = [e for e in enriched if e["in_user_texts"]]
+    elif clean_filter == "most_missed":
+        filtered = sorted(
+            [e for e in enriched if e["error_count"] > 0],
+            key=lambda e: (-e["error_count"], e["correct_count"]),
+        )
+    else:
+        # Prioritize user's missed verbs, then verbs seen in texts, then core -> common -> advanced
+        freq_rank = {"core": 0, "common": 1, "advanced": 2}
+        filtered = sorted(
+            enriched,
+            key=lambda e: (
+                0 if e["error_count"] > 0 else 1,
+                0 if e["in_user_texts"] else 1,
+                freq_rank.get(e["freq"], 2),
+            ),
+        )
+
+    return {
+        "total_catalog": len(IRREGULAR_VERBS_DB),
+        "in_texts_count": in_texts_count,
+        "missed_count": missed_count,
+        "filter": clean_filter,
+        "total": len(filtered[:limit]),
+        "items": filtered[:limit],
+    }
+
+
+@app.post("/api/exercises/irregular-verbs/record")
+def api_record_irregular_verb_attempt(payload: IrregularVerbRecordRequest):
+    base = re.sub(r"[^a-zA-Z]", "", (payload.base_verb or "").strip()).lower()
+    if not base:
+        raise HTTPException(status_code=400, detail="Verbo base inválido.")
+
+    corr_inc = 1 if payload.correct else 0
+    err_inc = 0 if payload.correct else 1
+    with get_db_connection() as conn:
+        conn.execute(
+            """
+            INSERT INTO irregular_verb_stats (base_verb, attempts, correct_count, error_count, last_practiced_at)
+            VALUES (?, 1, ?, ?, CURRENT_TIMESTAMP)
+            ON CONFLICT(base_verb) DO UPDATE SET
+                attempts = irregular_verb_stats.attempts + 1,
+                correct_count = irregular_verb_stats.correct_count + excluded.correct_count,
+                error_count = irregular_verb_stats.error_count + excluded.error_count,
+                last_practiced_at = CURRENT_TIMESTAMP
+            """,
+            (base, corr_inc, err_inc),
+        )
+        row = conn.execute(
+            "SELECT base_verb, attempts, correct_count, error_count FROM irregular_verb_stats WHERE base_verb = ?",
+            (base,),
+        ).fetchone()
+        conn.commit()
+
+    return {
+        "status": "ok",
+        "base_verb": base,
+        "attempts": int(row["attempts"]),
+        "correct_count": int(row["correct_count"]),
+        "error_count": int(row["error_count"]),
+    }
+
+
+_MICRO_STORY_STARTERS: list[dict[str, str]] = [
+    {"term": "resilient", "sentence": "Despite the unexpected setback, the team stayed resilient and delivered on time.", "pt": "Apesar do contratempo inesperado, a equipe permaneceu resiliente e entregou no prazo."},
+    {"term": "glance", "sentence": "She took a quick glance at the departures board before rushing to the gate.", "pt": "Ela deu uma olhada rápida no painel de partidas antes de correr para o portão."},
+    {"term": "figure out", "sentence": "It took us half an hour to figure out why the audio cable wasn't working.", "pt": "Levamos meia hora para descobrir por que o cabo de áudio não estava funcionando."},
+    {"term": "turn down", "sentence": "He decided to turn down the invitation so he could finish his study routine.", "pt": "Ele decidiu recusar o convite para poder terminar sua rotina de estudos."},
+    {"term": "crucial", "sentence": "Consistent daily exposure plays a crucial role in building natural fluency.", "pt": "A exposição diária consistente tem um papel crucial na construção da fluência natural."},
+    {"term": "postpone", "sentence": "Because of the storm, the organizers had to postpone the outdoor workshop.", "pt": "Por causa da tempestade, os organizadores tiveram que adiar o workshop ao ar livre."},
+    {"term": "obstacle", "sentence": "Every obstacle we faced along the way ended up teaching us a useful lesson.", "pt": "Cada obstáculo que enfrentamos pelo caminho acabou nos ensinando uma lição útil."},
+    {"term": "clarify", "sentence": "Could you clarify the second point before we move on to the next topic?", "pt": "Você poderia esclarecer o segundo ponto antes de passarmos ao próximo tópico?"},
+]
+
+_STORY_TRANSITIONS: list[tuple[str, str]] = [
+    ("Alex", "Earlier this morning, "),
+    ("Maya", "That reminds me — "),
+    ("Alex", "And right after that, "),
+    ("Maya", "Funny enough, "),
+    ("Alex", "Later in the afternoon, "),
+    ("Maya", "Honestly, "),
+    ("Alex", "Before wrapping up the day, "),
+    ("Maya", "In the end, "),
+    ("Alex", "Looking back now, "),
+    ("Maya", "Next time, "),
+]
+
+
+@app.get("/api/exercises/micro-story")
+async def api_generate_micro_story(count: int = Query(10, ge=4, le=12)):
+    target_count = max(4, min(int(count or 10), 12))
+    candidates: list[dict[str, str]] = []
+    seen_terms: set[str] = set()
+
+    with get_db_connection() as conn:
+        item_rows = conn.execute(
+            """
+            SELECT term, sentence, translation
+            FROM items
+            WHERE term IS NOT NULL AND TRIM(term) != ''
+            ORDER BY id DESC
+            LIMIT 60
+            """
+        ).fetchall()
+        for r in item_rows:
+            t = " ".join(str(r["term"] or "").strip().split())
+            t_low = t.lower()
+            if not t or len(t_low) < 2 or len(t.split()) > 3 or t_low in seen_terms:
+                continue
+            if not re.search(r"[a-zA-Z]", t):
+                continue
+            seen_terms.add(t_low)
+            candidates.append(
+                {
+                    "term": t,
+                    "original_sentence": " ".join(str(r["sentence"] or "").strip().split()),
+                    "original_pt": str(r["translation"] or "").strip(),
+                    "origin": "recent_card",
+                }
+            )
+            if len(candidates) >= target_count:
+                break
+
+        if len(candidates) < min(8, target_count):
+            kw_rows = conn.execute(
+                """
+                SELECT word FROM known_vocabulary
+                WHERE LENGTH(word) >= 4
+                ORDER BY id DESC
+                LIMIT 40
+                """
+            ).fetchall()
+            for r in kw_rows:
+                w = str(r["word"] or "").strip()
+                w_low = w.lower()
+                if not w or w_low in seen_terms or not re.fullmatch(r"[a-zA-Z'-]+", w):
+                    continue
+                seen_terms.add(w_low)
+                candidates.append(
+                    {
+                        "term": w,
+                        "original_sentence": "",
+                        "original_pt": "",
+                        "origin": "known_vocab",
+                    }
+                )
+                if len(candidates) >= target_count:
+                    break
+
+    if len(candidates) < 4:
+        for st in _MICRO_STORY_STARTERS:
+            if st["term"].lower() not in seen_terms:
+                seen_terms.add(st["term"].lower())
+                candidates.append(
+                    {
+                        "term": st["term"],
+                        "original_sentence": "",
+                        "original_pt": st["pt"],
+                        "fallback_sentence": st["sentence"],
+                        "origin": "starter",
+                    }
+                )
+            if len(candidates) >= min(8, target_count):
+                break
+
+    async def _fetch_fresh_context(cand: dict[str, str]) -> dict:
+        term = cand["term"]
+        orig_low = (cand.get("original_sentence") or "").lower()
+        chosen_en = ""
+        chosen_pt = ""
+        source_used = "fallback"
+
+        if cand.get("fallback_sentence"):
+            chosen_en = cand["fallback_sentence"]
+            chosen_pt = cand.get("original_pt") or ""
+            source_used = "starter"
+        else:
+            try:
+                examples = await asyncio.wait_for(fetch_reverso_examples(term, limit=6), timeout=4.5)
+            except Exception:
+                examples = []
+            if not examples:
+                try:
+                    examples = await asyncio.wait_for(fetch_tatoeba_examples(term, limit=6), timeout=3.5)
+                except Exception:
+                    examples = []
+            for ex in examples:
+                en = " ".join(str(ex.get("en") or "").strip().split())
+                pt = " ".join(str(ex.get("pt") or "").strip().split())
+                wc = len(re.findall(r"[a-zA-Z]+", en))
+                if not en or en.lower() == orig_low or wc < 5 or wc > 24:
+                    continue
+                if re.search(rf"\b{re.escape(term)}\b", en, re.I):
+                    chosen_en = en
+                    chosen_pt = pt
+                    source_used = "reverso"
+                    break
+
+        # Clean articulated fallback outside original mined sentence if Reverso was offline/no match
+        if not chosen_en:
+            chosen_en = f'During the conversation, everyone paused to discuss the real impact of {term} on the final plan.'
+            chosen_pt = cand.get("original_pt") or f"Contexto articulado para praticar '{term}'."
+            source_used = "articulated"
+
+        match_obj = re.search(rf"\b({re.escape(term)})\b", chosen_en, re.I)
+        if match_obj:
+            matched_answer = match_obj.group(1)
+            before = chosen_en[: match_obj.start()]
+            after = chosen_en[match_obj.end() :]
+        else:
+            matched_answer = term
+            before = chosen_en + " ("
+            after = ")"
+
+        return {
+            "term": term,
+            "answer": matched_answer,
+            "before": before,
+            "after": after,
+            "full_sentence": chosen_en,
+            "translation_pt": chosen_pt,
+            "source": source_used,
+            "origin": cand.get("origin", "recent_card"),
+        }
+
+    built = await asyncio.gather(*[_fetch_fresh_context(c) for c in candidates[:target_count]])
+
+    blanks: list[dict] = []
+    word_bank: list[str] = []
+    for idx, item in enumerate(built):
+        speaker, lead_in = _STORY_TRANSITIONS[idx % len(_STORY_TRANSITIONS)]
+        blanks.append(
+            {
+                "num": idx + 1,
+                "speaker": speaker,
+                "lead_in": lead_in,
+                "answer": item["answer"],
+                "original_term": item["term"],
+                "before": item["before"],
+                "after": item["after"],
+                "full_sentence": item["full_sentence"],
+                "translation_pt": item["translation_pt"],
+                "source": item["source"],
+            }
+        )
+        word_bank.append(item["answer"])
+
+    shuffled_bank = list(word_bank)
+    random.shuffle(shuffled_bank)
+    if len(shuffled_bank) > 2 and shuffled_bank == word_bank:
+        shuffled_bank = shuffled_bank[1:] + shuffled_bank[:1]
+
+    return {
+        "title": f"Desafio Micro-História ({len(blanks)} Palavras Recentes)",
+        "total": len(blanks),
+        "word_bank": shuffled_bank,
+        "blanks": blanks,
+    }
+
+
 # --- 3. Pre-Import Difficulty & i+1 Readability Analyzer ---
 
-_DIFFICULTY_WORD_RE = re.compile(r"[a-zA-Z]+(?:['’-][a-zA-Z]+)*")
-_DIFFICULTY_SENT_SPLIT_RE = re.compile(r"(?<=[.!?])\s+|\n+")
+_DIFFICULTY_WORD_RE = re.compile(r"[^\W\d_]+(?:['’-][^\W\d_]+)*", re.UNICODE)
+_DIFFICULTY_SENT_SPLIT_RE = re.compile(r"(?<=[.!?。！？])\s+|\n+")
 
 
-def _load_exact_known_words_from_db() -> set[str]:
+def _load_exact_known_words_from_db(lang: Optional[str] = None) -> set[str]:
+    active_lang = normalize_lang_code(lang or get_active_lang())
     known: set[str] = set()
     with get_db_connection() as conn:
-        for row in conn.execute("SELECT word FROM known_vocabulary").fetchall():
-            w = str(row["word"] or "").strip().lower()
+        for row in conn.execute(
+            "SELECT word FROM known_vocabulary WHERE COALESCE(NULLIF(lang, ''), 'en') = ?",
+            (active_lang,),
+        ).fetchall():
+            w = _normalize_exact_known_word(row["word"])
             if w:
                 known.add(w)
-        for row in conn.execute("SELECT term FROM items").fetchall():
-            t = str(row["term"] or "").strip().lower()
+        for row in conn.execute(
+            "SELECT term FROM items WHERE COALESCE(NULLIF(lang, ''), 'en') = ?",
+            (active_lang,),
+        ).fetchall():
+            t = _normalize_exact_known_word(row["term"])
             if t and " " not in t:
-                t_clean = re.sub(r"^[^a-zA-Z'-]+|[^a-zA-Z'-]+$", "", t)
-                if t_clean and re.search(r"[a-zA-Z]", t_clean):
-                    known.add(t_clean)
+                _collect_single_word_exact(t, known)
     return known
 
 
@@ -3141,8 +4440,10 @@ def _analyze_text_difficulty_metrics(
     raw_text: str,
     known_words: set[str],
     preview_title: str = "",
+    mode: str = "text",
+    lang: str = "en",
 ) -> dict:
-    clean_text = (raw_text or "").strip()
+    clean_text = sanitize_adlibs_and_stage_cues(raw_text or "", mode=mode, lang=lang)
     if not clean_text:
         return {
             "total_words": 0,
@@ -3158,12 +4459,7 @@ def _analyze_text_difficulty_metrics(
             "preview_title": preview_title,
         }
 
-    raw_tokens = _DIFFICULTY_WORD_RE.findall(clean_text)
-    normalized_tokens: list[str] = []
-    for tok in raw_tokens:
-        norm = tok.replace("’", "'").strip().lower().strip("'-")
-        if norm and re.search(r"[a-z]", norm):
-            normalized_tokens.append(norm)
+    normalized_tokens = extract_lexical_words(clean_text, mode=mode, lang=lang)
 
     total_words = len(normalized_tokens)
     if total_words == 0:
@@ -3200,11 +4496,7 @@ def _analyze_text_difficulty_metrics(
         s_clean = sent.strip()
         if not s_clean:
             continue
-        s_tokens = [
-            t.replace("’", "'").strip().lower().strip("'-")
-            for t in _DIFFICULTY_WORD_RE.findall(s_clean)
-        ]
-        s_tokens = [t for t in s_tokens if t and re.search(r"[a-z]", t)]
+        s_tokens = extract_lexical_words(s_clean, mode=mode, lang=lang)
         if len(s_tokens) < 3:
             continue
         s_unknown_unique = {t for t in s_tokens if t not in known_words}
@@ -3326,22 +4618,18 @@ def _compute_music_lyrics_metrics(
     known_words: set[str],
 ) -> dict:
     joined_text = "\n".join(str(line.get("text") or "").strip() for line in lyrics_lines if line.get("text"))
-    metrics = _analyze_text_difficulty_metrics(joined_text, known_words)
+    metrics = _analyze_text_difficulty_metrics(joined_text, known_words, mode="music")
     total_words = int(metrics.get("total_words") or 0)
     duration_min = (float(duration) / 60.0) if duration and duration > 5 else 0.0
     vocal_density = round(total_words / duration_min, 1) if duration_min > 0 else 0.0
 
-    # Verse-level i+1 count (verses with >= 2 words and exactly 1 unknown word)
+    # Verse-level i+1 count (verses with >= 2 lexical words and exactly 1 unknown word)
     verse_i_plus_1 = 0
     for line in lyrics_lines:
         txt = str(line.get("text") or "").strip()
         if not txt:
             continue
-        toks = [
-            t.replace("’", "'").strip().lower().strip("'-")
-            for t in _DIFFICULTY_WORD_RE.findall(txt)
-        ]
-        toks = [t for t in toks if t and re.search(r"[a-z]", t)]
+        toks = extract_lexical_words(txt, mode="music")
         if len(toks) < 2:
             continue
         unknown_u = {t for t in toks if t not in known_words}
@@ -3395,11 +4683,66 @@ def _music_row_to_response(row: sqlite3.Row, known_words: set[str], include_line
     }
 
 
-@app.post("/api/music/import", response_model=MusicTrackResponse)
+@app.post("/api/music/import")
 async def api_import_youtube_music(payload: MusicImportRequest):
     safe_url = validate_external_url(payload.url, require_youtube=True)
+    active_lang = normalize_lang_code(payload.lang or get_active_lang())
+    req_type = str(payload.content_type or "music").strip().lower()
+
+    if req_type == "video":
+        try:
+            title, content, video_id, segments = await asyncio.to_thread(
+                extract_youtube_transcript_with_segments, safe_url, active_lang
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except RuntimeError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        except Exception as exc:
+            raise HTTPException(
+                status_code=502,
+                detail=f"Erro ao importar legendas do vídeo: {exc}",
+            ) from exc
+
+        dl_title, media_url = await asyncio.to_thread(download_youtube_video_audio, video_id)
+        final_title = (
+            dl_title
+            or (title if title and not title.startswith("YouTube (") else "")
+            or (payload.title or "").strip()
+            or title
+        )
+
+        cleaned_content = clean_subtitle_noise(content)
+        cleaned_segments = [
+            {
+                "text": clean_subtitle_noise(seg["text"]),
+                "start": seg["start"],
+                "end": seg["end"],
+            }
+            for seg in segments
+            if clean_subtitle_noise(seg["text"])
+        ]
+        saved = save_text_record(
+            title=final_title,
+            source_type="youtube",
+            content=cleaned_content,
+            video_id=video_id,
+            segments=cleaned_segments,
+            media_url=media_url,
+            lang=active_lang,
+        )
+        return {
+            "content_type": "video",
+            "id": saved["id"],
+            "title": saved["title"],
+            "video_id": saved["video_id"],
+            "media_url": saved.get("media_url") or media_url,
+            "lang": active_lang,
+            "source_type": "youtube",
+        }
+
     try:
-        ingested = await asyncio.to_thread(ingest_youtube_music, safe_url)
+        ingested = await asyncio.to_thread(ingest_youtube_music, safe_url, active_lang)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except RuntimeError as exc:
@@ -3410,7 +4753,7 @@ async def api_import_youtube_music(payload: MusicImportRequest):
             detail=f"Erro ao importar música do YouTube: {exc}",
         ) from exc
 
-    known_words = _load_exact_known_words_from_db()
+    known_words = _load_exact_known_words_from_db(active_lang)
     lyrics_lines = ingested.get("lyrics_lines") or []
     duration = float(ingested.get("duration") or 0.0)
     metrics = _compute_music_lyrics_metrics(lyrics_lines, duration, known_words)
@@ -3422,9 +4765,9 @@ async def api_import_youtube_music(payload: MusicImportRequest):
             INSERT INTO music_tracks (
                 video_id, youtube_url, title, artist, album, duration,
                 audio_filename, cover_filename, lyrics_source, lyrics_json,
-                comprehension_pct, i_plus_1_count, vocal_density_wpm
+                comprehension_pct, i_plus_1_count, vocal_density_wpm, lang
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(video_id) DO UPDATE SET
                 youtube_url = excluded.youtube_url,
                 title = excluded.title,
@@ -3437,7 +4780,8 @@ async def api_import_youtube_music(payload: MusicImportRequest):
                 lyrics_json = excluded.lyrics_json,
                 comprehension_pct = excluded.comprehension_pct,
                 i_plus_1_count = excluded.i_plus_1_count,
-                vocal_density_wpm = excluded.vocal_density_wpm
+                vocal_density_wpm = excluded.vocal_density_wpm,
+                lang = excluded.lang
             """,
             (
                 ingested["video_id"],
@@ -3453,6 +4797,7 @@ async def api_import_youtube_music(payload: MusicImportRequest):
                 metrics["comprehension_pct"],
                 metrics["i_plus_1_count"],
                 metrics["vocal_density_wpm"],
+                active_lang,
             ),
         )
         conn.commit()
@@ -3461,21 +4806,27 @@ async def api_import_youtube_music(payload: MusicImportRequest):
             (ingested["video_id"],),
         ).fetchone()
 
-    return _music_row_to_response(row, known_words, include_lines=True)
+    resp = _music_row_to_response(row, known_words, include_lines=True)
+    if isinstance(resp, dict):
+        resp["content_type"] = "music"
+    return resp
 
 
 @app.get("/api/music/library", response_model=list[MusicTrackResponse])
-def api_music_library():
-    known_words = _load_exact_known_words_from_db()
+def api_music_library(lang: Optional[str] = None):
+    target_lang = normalize_lang_code(lang) if lang else get_active_lang()
+    known_words = _load_exact_known_words_from_db(target_lang)
     with get_db_connection() as conn:
-        rows = conn.execute("SELECT * FROM music_tracks ORDER BY id DESC").fetchall()
+        rows = conn.execute(
+            "SELECT * FROM music_tracks WHERE COALESCE(NULLIF(lang, ''), 'en') = ? ORDER BY id DESC",
+            (target_lang,),
+        ).fetchall()
     return [_music_row_to_response(r, known_words, include_lines=False) for r in rows]
 
 
 @app.get("/api/music/track/{video_id}", response_model=MusicTrackResponse)
 def api_get_music_track(video_id: str):
     clean_vid = _validate_music_video_id(video_id)
-    known_words = _load_exact_known_words_from_db()
     now_iso = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
     with get_db_connection() as conn:
         row = conn.execute(
@@ -3493,7 +4844,104 @@ def api_get_music_track(video_id: str):
             "SELECT * FROM music_tracks WHERE video_id = ?",
             (clean_vid,),
         ).fetchone()
+    track_lang = normalize_lang_code(row["lang"] if "lang" in row.keys() and row["lang"] else get_active_lang())
+    known_words = _load_exact_known_words_from_db(track_lang)
     return _music_row_to_response(row, known_words, include_lines=True)
+
+
+SAMPLE_TEXTS_BY_LANG = {
+    "en": {
+        "title": "Morning Coffee & Daily Immersion",
+        "content": (
+            "Every morning before opening my laptop, I brew a cup of coffee and read one short story in English.\n\n"
+            "When a sentence feels slightly challenging, I look up only the missing word instead of translating everything word for word.\n\n"
+            "Over a few weeks, familiar phrases start sounding natural, and reading becomes a relaxing daily habit."
+        ),
+    },
+    "es": {
+        "title": "Café de la mañana e inmersión diaria",
+        "content": (
+            "Cada mañana, antes de empezar el día, preparo una taza de café y leo una historia breve en español.\n\n"
+            "Cuando encuentro una expresión nueva, busco solo la palabra que me falta en lugar de traducir toda la frase.\n\n"
+            "Con el paso de los días, el idioma empieza a sonar natural y la lectura se vuelve un hábito sencillo."
+        ),
+    },
+    "fr": {
+        "title": "Café du matin et immersion quotidienne",
+        "content": (
+            "Chaque matin, avant d'ouvrir mon ordinateur, je prépare un café et je lis un court récit en français.\n\n"
+            "Quand une phrase me semble nouvelle, je regarde seulement le mot inconnu sans tout traduire mot à mot.\n\n"
+            "Au fil des semaines, les expressions deviennent familières et la lecture devient un moment agréable."
+        ),
+    },
+    "de": {
+        "title": "Morgenkaffee und tägliches Lesen",
+        "content": (
+            "Jeden Morgen vor der Arbeit koche ich mir eine Tasse Kaffee und lese einen kurzen Text auf Deutsch.\n\n"
+            "Wenn ein Satz neu klingt, schlage ich nur das fehlende Wort nach, statt alles wörtlich zu übersetzen.\n\n"
+            "Nach ein paar Wochen wirken viele Wendungen vertraut und das Lesen macht immer mehr Spaß."
+        ),
+    },
+    "it": {
+        "title": "Caffè del mattino e lettura quotidiana",
+        "content": (
+            "Ogni mattina, prima di iniziare la giornata, preparo un caffè e leggo un breve racconto in italiano.\n\n"
+            "Quando una frase contiene una parola nuova, controllo solo quel termine invece di tradurre tutto.\n\n"
+            "Col passare del tempo, le espressioni diventano familiari e leggere diventa un piacere naturale."
+        ),
+    },
+    "ru": {
+        "title": "Утренний кофе и чтение каждый день",
+        "content": (
+            "Каждое утро перед работой я завариваю чашку кофе и читаю короткий рассказ на русском языке.\n\n"
+            "Если в предложении встречается незнакомое слово, я смотрю только его значение, а не перевожу весь текст.\n\n"
+            "Через несколько недель знакомые выражения начинают звучать естественно, и чтение приносит удовольствие."
+        ),
+    },
+    "ko": {
+        "title": "아침 커피와 매일의 읽기 연습",
+        "content": (
+            "매일 아침 일을 시작하기 전에 따뜻한 커피를 한 잔 마시며 짧은 한국어 글을 읽습니다.\n\n"
+            "문장에서 모르는 단어가 나오면 전체를 번역하지 않고 그 단어의 뜻만 가볍게 확인합니다.\n\n"
+            "몇 주가 지나면 익숙한 표현이 자연스럽게 들리고 읽기가 즐거운 습관이 됩니다."
+        ),
+    },
+    "nl": {
+        "title": "Ochtendkoffie en dagelijks lezen",
+        "content": (
+            "Elke ochtend voordat ik mijn laptop open, zet ik een kop koffie en lees ik een kort verhaal in het Nederlands.\n\n"
+            "Als een zin nieuw aanvoelt, zoek ik alleen het ontbrekende woord op in plaats van alles te vertalen.\n\n"
+            "Na een paar weken klinken bekende uitdrukkingen natuurlijk en wordt lezen een ontspannen gewoonte."
+        ),
+    },
+    "pl": {
+        "title": "Poranna kawa i codzienne czytanie",
+        "content": (
+            "Każdego ranka przed pracą parzę filiżankę kawy i czytam krótki tekst po polsku.\n\n"
+            "Gdy trafiam na nowe zdanie, sprawdzam tylko brakujące słowo, zamiast tłumaczyć wszystko słowo po słowie.\n\n"
+            "Po kilku tygodniach znane zwroty brzmią naturalnie, a czytanie staje się przyjemnym nawykiem."
+        ),
+    },
+    "pt": {
+        "title": "Café da manhã e imersão diária",
+        "content": (
+            "Todas as manhãs, antes de abrir o computador, preparo uma xícara de café e leio um texto curto.\n\n"
+            "Quando encontro uma frase diferente, consulto apenas a palavra desconhecida em vez de traduzir tudo.\n\n"
+            "Com o passar das semanas, as expressões ficam familiares e a leitura vira um hábito leve."
+        ),
+    },
+}
+
+
+@app.get("/api/sample-text")
+def api_get_sample_text(lang: Optional[str] = None):
+    target_lang = normalize_lang_code(lang) if lang else get_active_lang()
+    sample = SAMPLE_TEXTS_BY_LANG.get(target_lang) or SAMPLE_TEXTS_BY_LANG["en"]
+    return {
+        "lang": target_lang,
+        "title": sample["title"],
+        "content": sample["content"],
+    }
 
 
 @app.delete("/api/music/track/{video_id}")
@@ -3722,6 +5170,34 @@ def _parse_sqlite_ts_utc(raw_ts: str) -> Optional[datetime.datetime]:
         return dt
     except Exception:
         return None
+
+
+class ReprocessLangRequest(BaseModel):
+    target_lang: str = Field(..., min_length=2, max_length=16)
+
+
+@app.post("/api/library/item/{item_type}/{item_id}/reprocess-lang")
+def api_reprocess_library_item_lang(item_type: str, item_id: str, payload: ReprocessLangRequest):
+    norm_type = _normalize_library_item_type(item_type)
+    new_lang = normalize_lang_code(payload.target_lang)
+    with get_db_connection() as conn:
+        if norm_type == "music":
+            row = conn.execute("SELECT video_id FROM music_tracks WHERE video_id = ?", (item_id,)).fetchone()
+            if not row:
+                raise HTTPException(status_code=404, detail="Música não encontrada.")
+            conn.execute("UPDATE music_tracks SET lang = ? WHERE video_id = ?", (new_lang, item_id))
+            conn.execute("UPDATE items SET lang = ? WHERE source_type = 'music' AND synced_anki = 0 AND custom_audio_file LIKE ?", (new_lang, f"%{item_id}%"))
+        else:
+            if not str(item_id).strip().isdigit():
+                raise HTTPException(status_code=400, detail="ID de texto inválido.")
+            tid = int(item_id)
+            row = conn.execute("SELECT id FROM texts WHERE id = ?", (tid,)).fetchone()
+            if not row:
+                raise HTTPException(status_code=404, detail="Texto não encontrado.")
+            conn.execute("UPDATE texts SET lang = ? WHERE id = ?", (new_lang, tid))
+            conn.execute("UPDATE items SET lang = ? WHERE text_id = ? AND synced_anki = 0", (new_lang, tid))
+        conn.commit()
+    return {"ok": True, "item_type": norm_type, "item_id": item_id, "lang": new_lang}
 
 
 @app.delete("/api/library/item/{item_type}/{item_id}")
@@ -4095,8 +5571,12 @@ def api_daily_goals_heartbeat(payload: DailyGoalHeartbeatRequest):
 
 
 @app.post("/api/extension/page-scan", response_model=ExtensionPageScanResponse)
-def api_extension_page_scan(payload: ExtensionPageScanRequest):
-    known_words = _load_exact_known_words_from_db()
+def api_extension_page_scan(
+    payload: ExtensionPageScanRequest,
+    lang: Optional[str] = Query(default=None),
+):
+    active_lang = normalize_lang_code(lang or get_active_lang())
+    known_words = _load_exact_known_words_from_db(lang=active_lang)
     unique_tokens: list[str] = []
     seen: set[str] = set()
 
@@ -4108,7 +5588,7 @@ def api_extension_page_scan(payload: ExtensionPageScanRequest):
             .lower()
             .strip("'-")
         )
-        if not cleaned or not re.search(r"[a-zA-Z]", cleaned):
+        if not cleaned or not any(ch.isalpha() for ch in cleaned):
             continue
         if cleaned not in seen:
             seen.add(cleaned)
@@ -4182,7 +5662,8 @@ def api_extension_ingest_html(payload: ExtensionIngestHtmlRequest):
 
 
 @app.get("/api/extension/status-summary")
-def api_extension_status_summary():
+def api_extension_status_summary(lang: Optional[str] = Query(default=None)):
+    active_lang = normalize_lang_code(lang or get_active_lang())
     goals = _build_daily_goals_summary()
     today = goals["today"]
 
@@ -4191,11 +5672,13 @@ def api_extension_status_summary():
             """
             SELECT id, term, lemma, sentence, translation, definition, ipa
             FROM items
-            WHERE created_at IS NOT NULL AND created_at != ''
+            WHERE COALESCE(NULLIF(lang, ''), 'en') = ?
+              AND created_at IS NOT NULL AND created_at != ''
               AND DATE(created_at, 'localtime') = DATE('now', 'localtime')
             ORDER BY id DESC
             LIMIT 3
-            """
+            """,
+            (active_lang,),
         ).fetchall()
 
     recent_today_cards = [
@@ -4207,7 +5690,7 @@ def api_extension_status_summary():
             "definition_en": str(r["definition"] or ""),
             "ipa": str(r["ipa"] or ""),
             "false_friend_warning": detect_false_friend(
-                str(r["term"] or ""), str(r["lemma"] or "")
+                str(r["term"] or ""), str(r["lemma"] or ""), source_lang=active_lang
             )
             or None,
         }
@@ -4226,7 +5709,11 @@ def api_extension_status_summary():
 
 
 @app.get("/api/extension/quick-lookup", response_model=ExtensionQuickLookupResponse)
-async def api_extension_quick_lookup(word: str = Query("")):
+async def api_extension_quick_lookup(
+    word: str = Query(""),
+    lang: Optional[str] = Query(default=None),
+):
+    active_lang = normalize_lang_code(lang or get_active_lang())
     clean_word = " ".join((word or "").strip().split())
     if not clean_word:
         return {
@@ -4240,18 +5727,19 @@ async def api_extension_quick_lookup(word: str = Query("")):
         }
 
     is_multi = len(clean_word.split()) > 1
-    lemma = clean_word if is_multi else await asyncio.to_thread(get_lemma, clean_word)
+    lemma = clean_word if is_multi else await asyncio.to_thread(get_lemma, clean_word, active_lang)
     lookup_query = clean_word if is_multi else (lemma or clean_word)
-    false_friend = detect_false_friend(clean_word, lemma) or None
+    false_friend = detect_false_friend(clean_word, lemma, source_lang=active_lang) or None
 
     (ipa, definition), term_pt = await asyncio.gather(
-        fetch_dictionary_info(lookup_query),
-        asyncio.to_thread(translate_to_pt, clean_word),
+        fetch_dictionary_info(lookup_query, source_lang=active_lang),
+        asyncio.to_thread(translate_to_pt, clean_word, active_lang),
     )
     if (not ipa and not definition) and lookup_query.lower() != clean_word.lower():
-        ipa, definition = await fetch_dictionary_info(clean_word)
+        ipa, definition = await fetch_dictionary_info(clean_word, source_lang=active_lang)
 
     encoded_w = urllib.parse.quote(clean_word)
+    lang_voice = get_default_voice_for_lang(active_lang)
     return {
         "word": clean_word,
         "lemma": lemma,
@@ -4259,7 +5747,7 @@ async def api_extension_quick_lookup(word: str = Query("")):
         "definition": definition,
         "term_translation": term_pt,
         "false_friend_warning": false_friend,
-        "audio_url": f"/api/tts?text={encoded_w}&voice={DEFAULT_VOICE}",
+        "audio_url": f"/api/tts?text={encoded_w}&voice={lang_voice}",
     }
 
 
@@ -4285,9 +5773,13 @@ def _lru_put(cache: _OrderedDict, key: str, value) -> None:
 
 
 @app.post("/api/extension/quick-lookup", response_model=ExtensionQuickLookupPostResponse)
-async def api_extension_quick_lookup_post(payload: ExtensionQuickLookupPostRequest):
+async def api_extension_quick_lookup_post(
+    payload: ExtensionQuickLookupPostRequest,
+    lang: Optional[str] = Query(default=None),
+):
+    active_lang = normalize_lang_code(payload.lang or lang or get_active_lang())
     raw_word = " ".join((payload.word or "").replace("’", "'").strip().split())[:120]
-    clean_word = re.sub(r"^[^a-zA-Z0-9'-]+|[^a-zA-Z0-9'-]+$", "", raw_word).strip()
+    clean_word = re.sub(r"^[^\w'-]+|[^\w'-]+$", "", raw_word, flags=re.UNICODE).strip()
     clean_sentence = " ".join((payload.sentence or "").strip().split())[:1000]
 
     if not clean_word:
@@ -4297,33 +5789,34 @@ async def api_extension_quick_lookup_post(payload: ExtensionQuickLookupPostReque
         )
 
     norm_word = clean_word.lower()
-    known_words = _load_exact_known_words_from_db()
+    known_words = _load_exact_known_words_from_db(lang=active_lang)
     is_known = norm_word in known_words
 
-    word_cached = _lru_get(_QUICK_LOOKUP_WORD_LRU, norm_word)
-    sent_key = clean_sentence.lower() if clean_sentence else ""
+    word_cache_key = f"{active_lang}::{norm_word}"
+    word_cached = _lru_get(_QUICK_LOOKUP_WORD_LRU, word_cache_key)
+    sent_key = f"{active_lang}::{clean_sentence.lower()}" if clean_sentence else ""
     sent_cached = _lru_get(_QUICK_LOOKUP_SENTENCE_LRU, sent_key) if sent_key else ""
 
     async def _resolve_word_info() -> dict:
         if word_cached is not None:
             return word_cached
         is_multi = len(clean_word.split()) > 1
-        lemma = clean_word if is_multi else await asyncio.to_thread(get_lemma, clean_word)
+        lemma = clean_word if is_multi else await asyncio.to_thread(get_lemma, clean_word, active_lang)
         lookup_query = clean_word if is_multi else (lemma or clean_word)
         (ipa, definition_en), word_pt = await asyncio.gather(
-            fetch_dictionary_info(lookup_query),
-            asyncio.to_thread(translate_to_pt, clean_word),
+            fetch_dictionary_info(lookup_query, source_lang=active_lang),
+            asyncio.to_thread(translate_to_pt, clean_word, active_lang),
         )
         if (not ipa and not definition_en) and lookup_query.lower() != clean_word.lower():
-            ipa, definition_en = await fetch_dictionary_info(clean_word)
-        false_friend = detect_false_friend(clean_word, lemma) or None
+            ipa, definition_en = await fetch_dictionary_info(clean_word, source_lang=active_lang)
+        false_friend = detect_false_friend(clean_word, lemma, source_lang=active_lang) or None
         info = {
             "ipa": ipa or "",
             "definition_en": definition_en or "",
             "word_translation_pt": word_pt or "",
             "false_friend_warning": false_friend,
         }
-        _lru_put(_QUICK_LOOKUP_WORD_LRU, norm_word, info)
+        _lru_put(_QUICK_LOOKUP_WORD_LRU, word_cache_key, info)
         return info
 
     async def _resolve_sentence_pt() -> str:
@@ -4331,9 +5824,9 @@ async def api_extension_quick_lookup_post(payload: ExtensionQuickLookupPostReque
             return ""
         if sent_cached is not None:
             return sent_cached
-        if sent_key == norm_word and word_cached is not None:
+        if clean_sentence.lower() == norm_word and word_cached is not None:
             return str(word_cached.get("word_translation_pt") or "")
-        tr = await asyncio.to_thread(translate_to_pt, clean_sentence)
+        tr = await asyncio.to_thread(translate_to_pt, clean_sentence, active_lang)
         tr_clean = (tr or "").strip()
         _lru_put(_QUICK_LOOKUP_SENTENCE_LRU, sent_key, tr_clean)
         return tr_clean
@@ -4370,8 +5863,10 @@ def serve_index():
 
 
 @app.get("/api/voices")
-def list_voices():
-    return [{"id": k, "label": v} for k, v in SUPPORTED_VOICES.items()]
+async def list_voices(lang: Optional[str] = Query(default=None)):
+    active_lang = normalize_lang_code(lang or get_active_lang())
+    data = await list_voices_for_lang(active_lang)
+    return data["voices"]
 
 
 @app.get("/api/decks", response_model=list[str])
@@ -4535,10 +6030,17 @@ async def ingest_url(payload: UrlIngestRequest):
 @app.post("/api/ingest/youtube", response_model=TextResponse, status_code=status.HTTP_201_CREATED)
 async def ingest_youtube(payload: UrlIngestRequest):
     safe_url = validate_external_url(payload.url, require_youtube=True)
+    active_lang = normalize_lang_code(payload.lang or get_active_lang())
     try:
-        title, content, video_id, segments = await asyncio.to_thread(
-            extract_youtube_transcript_with_segments, safe_url
+        meta = await asyncio.to_thread(
+            extract_youtube_transcript_with_meta, safe_url, active_lang
         )
+        title = meta["title"]
+        content = meta["content"]
+        video_id = meta["video_id"]
+        segments = meta["segments"]
+        mismatch = bool(meta.get("transcript_lang_mismatch"))
+        actual_lang = str(meta.get("actual_lang") or active_lang)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except RuntimeError as exc:
@@ -4549,6 +6051,13 @@ async def ingest_youtube(payload: UrlIngestRequest):
             detail=f"Erro ao importar transcrição do YouTube: {exc}",
         ) from exc
 
+    dl_title, media_url = await asyncio.to_thread(download_youtube_video_audio, video_id)
+    final_title = (
+        dl_title
+        or (title if title and not title.startswith("YouTube (") else "")
+        or (payload.title or "").strip()
+        or title
+    )
     cleaned_content = clean_subtitle_noise(content)
     cleaned_segments = [
         {
@@ -4559,13 +6068,18 @@ async def ingest_youtube(payload: UrlIngestRequest):
         for seg in segments
         if clean_subtitle_noise(seg["text"])
     ]
-    return save_text_record(
-        title=title,
+    saved = save_text_record(
+        title=final_title,
         source_type="youtube",
         content=cleaned_content,
         video_id=video_id,
         segments=cleaned_segments,
+        media_url=media_url,
+        lang=active_lang,
     )
+    saved["transcript_lang_mismatch"] = mismatch
+    saved["actual_lang"] = actual_lang
+    return saved
 
 
 _ALLOWED_MEDIA_EXTS = {".mp3", ".wav", ".m4a", ".mp4"}
@@ -4781,59 +6295,75 @@ def save_reading_progress(payload: ReadingProgressUpsert):
 
 
 @app.get("/api/lexical-profile", response_model=LexicalProfileResponse)
-async def get_lexical_profile(refresh: bool = Query(False)):
-    return await asyncio.to_thread(build_lexical_profile_sync, refresh)
+async def get_lexical_profile(
+    refresh: bool = Query(False),
+    lang: Optional[str] = Query(default=None),
+):
+    active_lang = normalize_lang_code(lang or get_active_lang())
+    return await asyncio.to_thread(build_lexical_profile_sync, refresh, active_lang)
 
 
 @app.get("/api/known-words", response_model=KnownWordsListResponse)
+@app.get("/api/vocab", response_model=KnownWordsListResponse)
 def list_known_words(
     q: str = Query(""),
     limit: int = Query(100, ge=1, le=1000),
     offset: int = Query(0, ge=0),
+    lang: Optional[str] = Query(default=None),
 ):
+    active_lang = normalize_lang_code(lang or get_active_lang())
     clean_q = _normalize_exact_known_word(q)
     with get_db_connection() as conn:
         overall_total = int(
-            conn.execute("SELECT COUNT(*) FROM known_vocabulary").fetchone()[0] or 0
+            conn.execute(
+                "SELECT COUNT(*) FROM known_vocabulary WHERE COALESCE(NULLIF(lang, ''), 'en') = ?",
+                (active_lang,),
+            ).fetchone()[0]
+            or 0
         )
         if clean_q:
             like_pattern = f"%{clean_q}%"
             total = int(
                 conn.execute(
-                    "SELECT COUNT(*) FROM known_vocabulary WHERE word LIKE ?",
-                    (like_pattern,),
+                    "SELECT COUNT(*) FROM known_vocabulary WHERE COALESCE(NULLIF(lang, ''), 'en') = ? AND word LIKE ?",
+                    (active_lang, like_pattern),
                 ).fetchone()[0]
                 or 0
             )
             rows = conn.execute(
                 """
-                SELECT id, word, COALESCE(NULLIF(source, ''), 'manual') AS source, created_at
+                SELECT id, word, COALESCE(NULLIF(lang, ''), 'en') AS lang,
+                       COALESCE(NULLIF(source, ''), 'manual') AS source, created_at
                 FROM known_vocabulary
-                WHERE word LIKE ?
+                WHERE COALESCE(NULLIF(lang, ''), 'en') = ? AND word LIKE ?
                 ORDER BY (word = ?) DESC, id DESC
                 LIMIT ? OFFSET ?
                 """,
-                (like_pattern, clean_q, limit, offset),
+                (active_lang, like_pattern, clean_q, limit, offset),
             ).fetchall()
         else:
             total = overall_total
             rows = conn.execute(
                 """
-                SELECT id, word, COALESCE(NULLIF(source, ''), 'manual') AS source, created_at
+                SELECT id, word, COALESCE(NULLIF(lang, ''), 'en') AS lang,
+                       COALESCE(NULLIF(source, ''), 'manual') AS source, created_at
                 FROM known_vocabulary
+                WHERE COALESCE(NULLIF(lang, ''), 'en') = ?
                 ORDER BY id DESC
                 LIMIT ? OFFSET ?
                 """,
-                (limit, offset),
+                (active_lang, limit, offset),
             ).fetchall()
 
     return {
         "total": total,
         "overall_total": overall_total,
+        "lang": active_lang,
         "items": [
             {
                 "id": row["id"],
                 "word": row["word"],
+                "lang": row["lang"] or active_lang,
                 "source": row["source"] or "manual",
                 "created_at": row["created_at"],
             }
@@ -4842,7 +6372,7 @@ def list_known_words(
     }
 
 
-_BULK_WORD_TOKEN_RE = re.compile(r"[a-zA-ZÀ-ÿ]+(?:['’-][a-zA-ZÀ-ÿ]+)*")
+_BULK_WORD_TOKEN_RE = re.compile(r"[^\W\d_]+(?:['’-][^\W\d_]+)*", re.UNICODE)
 
 
 def _extract_exact_bulk_words(
@@ -4854,8 +6384,8 @@ def _extract_exact_bulk_words(
 
     def _add_raw_token(tok: str) -> None:
         clean = str(tok or "").replace("’", "'").strip().lower()
-        clean = re.sub(r"^[^a-zA-ZÀ-ÿ'-]+|[^a-zA-ZÀ-ÿ'-]+$", "", clean).strip("'-")
-        if not clean or not re.search(r"[a-zA-ZÀ-ÿ]", clean):
+        clean = re.sub(r"^[^\w'-]+|[^\w'-]+$", "", clean, flags=re.UNICODE).strip("'-")
+        if not clean or not any(ch.isalpha() for ch in clean) or any(ch.isdigit() for ch in clean):
             return
         if clean not in seen:
             seen.add(clean)
@@ -4882,7 +6412,12 @@ def _extract_exact_bulk_words(
 
 @app.post("/api/known-words/bulk", response_model=BulkKnownWordsResponse)
 @app.post("/api/words/known/batch", response_model=BulkKnownWordsResponse)
-def add_known_words_bulk(payload: BulkKnownWordsRequest):
+@app.post("/api/vocab/bulk", response_model=BulkKnownWordsResponse)
+def add_known_words_bulk(
+    payload: BulkKnownWordsRequest,
+    lang: Optional[str] = Query(default=None),
+):
+    active_lang = normalize_lang_code(payload.lang or lang or get_active_lang())
     normalized_words = _extract_exact_bulk_words(words=payload.words, text=payload.text)
 
     if not normalized_words:
@@ -4895,29 +6430,39 @@ def add_known_words_bulk(payload: BulkKnownWordsRequest):
     with get_db_connection() as conn:
         for word in normalized_words:
             cursor = conn.execute(
-                "INSERT OR IGNORE INTO known_vocabulary (word, source) VALUES (?, 'bulk_selection')",
-                (word,),
+                "INSERT OR IGNORE INTO known_vocabulary (word, lang, source) VALUES (?, ?, 'bulk_selection')",
+                (word, active_lang),
             )
             if cursor.rowcount and cursor.rowcount > 0:
                 added_count += 1
         conn.commit()
         total_known = int(
-            conn.execute("SELECT COUNT(*) FROM known_vocabulary").fetchone()[0] or 0
+            conn.execute(
+                "SELECT COUNT(*) FROM known_vocabulary WHERE COALESCE(NULLIF(lang, ''), 'en') = ?",
+                (active_lang,),
+            ).fetchone()[0]
+            or 0
         )
 
     return {
         "added_count": added_count,
         "words_processed": len(normalized_words),
         "total_known": total_known,
+        "lang": active_lang,
         "words": normalized_words,
     }
 
 
 @app.post("/api/known-words", response_model=KnownWordResponse)
 @app.post("/api/words/known", response_model=KnownWordResponse)
-def add_known_word(payload: KnownWordRequest):
+@app.post("/api/vocab", response_model=KnownWordResponse)
+def add_known_word(
+    payload: KnownWordRequest,
+    lang: Optional[str] = Query(default=None),
+):
+    active_lang = normalize_lang_code(payload.lang or lang or get_active_lang())
     normalized = _normalize_exact_known_word(payload.word)
-    normalized = re.sub(r"^[^a-zA-Z'-]+|[^a-zA-Z'-]+$", "", normalized).strip().lower()
+    normalized = re.sub(r"^[^\w'-]+|[^\w'-]+$", "", normalized, flags=re.UNICODE).strip("'-").lower()
     if not _is_valid_known_word(normalized):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -4926,18 +6471,23 @@ def add_known_word(payload: KnownWordRequest):
 
     with get_db_connection() as conn:
         conn.execute(
-            "INSERT OR IGNORE INTO known_vocabulary (word, source) VALUES (?, 'manual')",
-            (normalized,),
+            "INSERT OR IGNORE INTO known_vocabulary (word, lang, source) VALUES (?, ?, 'manual')",
+            (normalized, active_lang),
         )
         conn.commit()
 
-    return {"word": normalized, "status": "added"}
+    return {"word": normalized, "lang": active_lang, "status": "added"}
 
 
 @app.delete("/api/known-words/{word}", response_model=KnownWordResponse)
-def delete_known_word(word: str):
+@app.delete("/api/vocab/{word}", response_model=KnownWordResponse)
+def delete_known_word(
+    word: str,
+    lang: Optional[str] = Query(default=None),
+):
+    active_lang = normalize_lang_code(lang or get_active_lang())
     normalized = _normalize_exact_known_word(word)
-    normalized = re.sub(r"^[^a-zA-Z'-]+|[^a-zA-Z'-]+$", "", normalized).strip().lower()
+    normalized = re.sub(r"^[^\w'-]+|[^\w'-]+$", "", normalized, flags=re.UNICODE).strip("'-").lower()
     if not _is_valid_known_word(normalized):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -4945,13 +6495,16 @@ def delete_known_word(word: str):
         )
 
     with get_db_connection() as conn:
-        conn.execute("DELETE FROM known_vocabulary WHERE word = ?", (normalized,))
+        conn.execute(
+            "DELETE FROM known_vocabulary WHERE word = ? AND COALESCE(NULLIF(lang, ''), 'en') = ?",
+            (normalized, active_lang),
+        )
         conn.commit()
 
-    if isinstance(_ANKI_LEXICAL_CACHE.get("lemmas"), set):
+    if _ANKI_LEXICAL_CACHE.get("lang") == active_lang and isinstance(_ANKI_LEXICAL_CACHE.get("lemmas"), set):
         _ANKI_LEXICAL_CACHE["lemmas"].discard(normalized)
 
-    return {"word": normalized, "status": "removed"}
+    return {"word": normalized, "lang": active_lang, "status": "removed"}
 
 
 def _get_app_meta_value(conn: sqlite3.Connection, key: str, default: str = "") -> str:
@@ -5112,7 +6665,8 @@ def clear_sent_cards_history():
 
 
 @app.get("/api/stats", response_model=StatsResponse)
-def get_study_stats():
+def get_study_stats(lang: Optional[str] = Query(default=None)):
+    active_lang = normalize_lang_code(lang or get_active_lang())
     cutoff_7d = (datetime.date.today() - datetime.timedelta(days=6)).isoformat()
     with get_db_connection() as conn:
         totals = conn.execute(
@@ -5128,7 +6682,9 @@ def get_study_stats():
                     END
                 ) AS mined_last_7_days
             FROM items
-            """
+            WHERE COALESCE(NULLIF(lang, ''), 'en') = ?
+            """,
+            (active_lang,),
         ).fetchone()
 
         source_rows = conn.execute(
@@ -5138,13 +6694,15 @@ def get_study_stats():
                 COUNT(*) AS cnt
             FROM items i
             LEFT JOIN texts t ON t.id = i.text_id
+            WHERE COALESCE(NULLIF(i.lang, ''), 'en') = ?
             GROUP BY raw_source
-            """
+            """,
+            (active_lang,),
         ).fetchall()
 
-        cleared_total = _get_app_meta_int(conn, "cleared_sent_total")
-        cleared_by_source = _get_app_meta_dict(conn, "cleared_sent_by_source")
-        cleared_by_day = _get_app_meta_dict(conn, "cleared_sent_dates")
+        cleared_total = _get_app_meta_int(conn, "cleared_sent_total") if active_lang == "en" else 0
+        cleared_by_source = _get_app_meta_dict(conn, "cleared_sent_by_source") if active_lang == "en" else {}
+        cleared_by_day = _get_app_meta_dict(conn, "cleared_sent_dates") if active_lang == "en" else {}
 
     by_source = {
         "web": 0,
@@ -5179,16 +6737,20 @@ def get_study_stats():
 @app.post("/api/texts", response_model=TextResponse, status_code=status.HTTP_201_CREATED)
 def create_manual_text(payload: TextCreate):
     source_type = normalize_source_type(payload.source_type)
+    active_lang = normalize_lang_code(payload.lang or get_active_lang())
     return save_text_record(
         title=payload.title,
         source_type=source_type,
         content=payload.content,
+        lang=active_lang,
     )
 
 
 @app.get("/api/texts", response_model=list[TextResponse])
-def list_texts():
-    known_words = _load_exact_known_words_from_db()
+@app.get("/api/library", response_model=list[TextResponse])
+def list_texts(lang: Optional[str] = Query(default=None)):
+    active_lang = normalize_lang_code(lang or get_active_lang())
+    known_words = _load_exact_known_words_from_db(lang=active_lang)
     with get_db_connection() as conn:
         rows = conn.execute(
             """
@@ -5197,17 +6759,21 @@ def list_texts():
                    COALESCE(t.collection_tag, '') AS collection_tag,
                    COALESCE(t.last_opened_at, '') AS last_opened_at,
                    COALESCE(t.last_scroll_index, 0) AS last_scroll_index,
+                   COALESCE(NULLIF(t.lang, ''), 'en') AS lang,
                    COUNT(i.id) AS mined_count
             FROM texts t
             LEFT JOIN items i ON i.text_id = t.id
+            WHERE COALESCE(NULLIF(t.lang, ''), 'en') = ?
             GROUP BY t.id
             ORDER BY t.id DESC
-            """
+            """,
+            (active_lang,),
         ).fetchall()
 
     results = []
     for row in rows:
-        metrics = _analyze_text_difficulty_metrics(str(row["content"] or ""), known_words)
+        content_str = str(row["content"] or "")
+        metrics = _analyze_text_difficulty_metrics(content_str, known_words)
         results.append(
             {
                 "id": row["id"],
@@ -5224,12 +6790,14 @@ def list_texts():
                 "comprehension_pct": float(metrics.get("comprehension_pct") or 0.0),
                 "i_plus_1_count": int(metrics.get("i_plus_1_count") or 0),
                 "total_words": int(metrics.get("total_words") or 0),
+                "lang": str(row["lang"] or active_lang),
             }
         )
     return results
 
 
 @app.get("/api/texts/{text_id}", response_model=TextResponse)
+@app.get("/api/library/item/{text_id}", response_model=TextResponse)
 def get_text_detail(text_id: int):
     now_iso = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
     with get_db_connection() as conn:
@@ -5264,8 +6832,9 @@ def get_text_detail(text_id: int):
             (text_id,),
         ).fetchall()
 
+    content_str = str(row["content"] or "")
     known_words = _load_exact_known_words_from_db()
-    metrics = _analyze_text_difficulty_metrics(str(row["content"] or ""), known_words)
+    metrics = _analyze_text_difficulty_metrics(content_str, known_words)
     mined_sentences = [r["sentence"] for r in sentence_rows if r["sentence"]]
     source_hash = (row["source_hash"] or "").strip()
     chapters = parse_chapters_json(row["chapters_json"])
@@ -5357,25 +6926,93 @@ def delete_text(text_id: int):
 async def lookup_context(
     term: str = Query(..., min_length=1),
     sentence: str = Query(""),
+    lang: Optional[str] = Query(default=None),
 ):
     if not term.strip():
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="O parâmetro 'term' não pode ficar vazio.",
         )
-    return await lookup_term_context(term, sentence)
+    active_lang = normalize_lang_code(lang or get_active_lang())
+    return await lookup_term_context(term, sentence, source_lang=active_lang)
 
 
 @app.post("/api/translate-snippet", response_model=TranslateSnippetResponse)
-async def translate_snippet(payload: TranslateSnippetRequest):
+async def translate_snippet(
+    payload: TranslateSnippetRequest,
+    lang: Optional[str] = Query(default=None),
+):
     clean_text = " ".join(payload.text.strip().split())
     if not clean_text:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="O campo 'text' não pode ficar vazio.",
         )
-    translated = await asyncio.to_thread(translate_to_pt, clean_text)
+    active_lang = normalize_lang_code(payload.lang or lang or get_active_lang())
+    translated = await asyncio.to_thread(translate_to_pt, clean_text, active_lang)
     return {"translation": translated}
+
+
+@app.post("/api/detect-language", response_model=DetectLanguageResponse)
+def api_detect_language(payload: DetectLanguageRequest):
+    return detect_language(payload.text)
+
+
+@app.get("/api/settings")
+def api_get_settings():
+    return get_all_settings_payload()
+
+
+@app.post("/api/settings")
+@app.put("/api/settings")
+def api_update_settings(payload: SettingsUpdateRequest):
+    deck_to_ensure: Optional[str] = None
+    if payload.target_lang is not None and payload.target_lang.strip():
+        new_lang = normalize_lang_code(payload.target_lang)
+        set_setting("target_lang", new_lang)
+        _ANKI_LEXICAL_CACHE["expires_at"] = 0.0
+        _ANKI_LEXICAL_CACHE["lang"] = ""
+        deck_to_ensure = get_deck_for_lang(new_lang)
+
+    if payload.anki_url is not None and payload.anki_url.strip():
+        clean_url = payload.anki_url.strip().rstrip("/")
+        if not clean_url.startswith(("http://", "https://")):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="anki_url deve iniciar com http:// ou https://",
+            )
+        set_setting("anki_url", clean_url)
+
+    if payload.onboarding_completed is not None:
+        set_setting("onboarding_completed", "1" if payload.onboarding_completed else "0")
+
+    if payload.card_direction is not None:
+        set_setting("card_direction", normalize_card_direction(payload.card_direction))
+
+    if payload.auto_card_tier is not None:
+        set_setting("auto_card_tier", "1" if payload.auto_card_tier else "0")
+
+    if payload.quick_review_mode is not None:
+        set_setting("quick_review_mode", "1" if payload.quick_review_mode else "0")
+
+    if payload.lang_decks is not None:
+        current_map = get_lang_decks_map()
+        for k, v in payload.lang_decks.items():
+            clean_k = normalize_lang_code(str(k))
+            clean_v = str(v or "").strip()
+            if clean_k and clean_v:
+                current_map[clean_k] = clean_v
+        set_setting("lang_decks", json.dumps(current_map, ensure_ascii=False))
+        if deck_to_ensure is None:
+            deck_to_ensure = get_deck_for_lang(get_active_lang())
+
+    if deck_to_ensure:
+        try:
+            invoke_ankiconnect("createDeck", {"deck": deck_to_ensure}, timeout=2.0)
+        except Exception:
+            pass
+
+    return get_all_settings_payload()
 
 
 @app.post("/api/tts/read-along", response_model=ReadAlongResponse)
@@ -5384,6 +7021,7 @@ async def create_read_along_tts(payload: ReadAlongRequest):
         text=payload.text,
         voice=payload.voice,
         rate=payload.rate,
+        sentences=payload.sentences,
     )
 
 
@@ -5416,10 +7054,14 @@ def serve_paired_media(media_filename: str):
 @app.get("/api/tts")
 async def preview_tts(
     text: str = Query(..., min_length=1),
-    voice: str = Query(DEFAULT_VOICE),
+    voice: str = Query(""),
     rate: str = Query(DEFAULT_SPEECH_RATE),
+    lang: Optional[str] = Query(default=None),
 ):
-    audio_bytes = await synthesize_mp3_bytes(text, voice, rate)
+    active_lang = normalize_lang_code(lang or get_active_lang()) if lang else ""
+    eff_lang = active_lang or get_active_lang()
+    safe_voice = normalize_voice(voice, lang=eff_lang)
+    audio_bytes = await synthesize_mp3_bytes(text, safe_voice, rate, lang=eff_lang)
     return Response(content=audio_bytes, media_type="audio/mpeg")
 
 
@@ -5427,10 +7069,13 @@ async def preview_tts(
 async def preview_compound_audio(
     term: str = Query(..., min_length=1),
     sentence: str = Query(..., min_length=1),
-    voice: str = Query(DEFAULT_VOICE),
+    voice: str = Query(""),
     rate: str = Query(DEFAULT_SPEECH_RATE),
+    lang: Optional[str] = Query(default=None),
 ):
-    audio_bytes = await generate_compound_audio_bytes(term, sentence, voice, rate)
+    active_lang = normalize_lang_code(lang or get_active_lang()) if lang else get_active_lang()
+    safe_voice = normalize_voice(voice, lang=active_lang)
+    audio_bytes = await generate_compound_audio_bytes(term, sentence, safe_voice, rate, lang=active_lang)
     return Response(content=audio_bytes, media_type="audio/mpeg")
 
 
@@ -5442,7 +7087,7 @@ async def preview_item_audio(
 ):
     with get_db_connection() as conn:
         row = conn.execute(
-            "SELECT term, sentence, voice, speech_rate, custom_audio_file FROM items WHERE id = ?",
+            "SELECT term, sentence, voice, speech_rate, custom_audio_file, lang FROM items WHERE id = ?",
             (item_id,),
         ).fetchone()
     if not row:
@@ -5457,10 +7102,11 @@ async def preview_item_audio(
         except Exception:
             pass
 
-    selected_voice = normalize_voice(voice or row["voice"])
+    item_lang = normalize_lang_code(row["lang"] if "lang" in row.keys() and row["lang"] else get_active_lang())
+    selected_voice = normalize_voice(voice or row["voice"], lang=item_lang)
     selected_rate = normalize_speech_rate(rate or row["speech_rate"])
     audio_bytes = await generate_compound_audio_bytes(
-        row["term"], row["sentence"], selected_voice, selected_rate
+        row["term"], row["sentence"], selected_voice, selected_rate, lang=item_lang
     )
     return Response(content=audio_bytes, media_type="audio/mpeg")
 
@@ -5469,30 +7115,39 @@ async def preview_item_audio(
 
 
 @app.get("/api/items", response_model=list[ItemResponse])
-def list_items():
+@app.get("/api/cards", response_model=list[ItemResponse])
+def list_items(lang: Optional[str] = Query(default=None)):
+    active_lang = normalize_lang_code(lang or get_active_lang())
     with get_db_connection() as conn:
         rows = conn.execute(
             """
             SELECT id, text_id, term, lemma, sentence, translation, ipa, definition,
                    examples_json, voice, speech_rate, source_type, card_mode, created_at,
-                   synced_anki, target_deck, sent_at, custom_audio_file
+                   synced_anki, target_deck, sent_at, custom_audio_file,
+                   COALESCE(NULLIF(lang, ''), 'en') AS lang
             FROM items
+            WHERE COALESCE(NULLIF(lang, ''), 'en') = ?
             ORDER BY id DESC
-            """
+            """,
+            (active_lang,),
         ).fetchall()
     return [row_to_item(row) for row in rows]
 
 
 @app.post("/api/items", response_model=ItemResponse, status_code=status.HTTP_201_CREATED)
 async def create_item(payload: ItemCreate):
+    active_lang = normalize_lang_code(payload.lang or get_active_lang())
     term = " ".join(payload.term.strip().split())
     sentence = payload.sentence.strip()
     translation = payload.translation.strip()
     ipa = payload.ipa.strip()
     definition = payload.definition.strip()
-    voice = normalize_voice(payload.voice)
+    voice = normalize_voice(payload.voice, lang=active_lang)
     speech_rate = normalize_speech_rate(payload.speech_rate)
     card_mode = normalize_card_mode(payload.card_mode)
+    card_direction = normalize_card_direction(
+        payload.card_direction or get_setting("card_direction", DEFAULT_CARD_DIRECTION)
+    )
     examples_json = dump_examples_json(payload.examples)
 
     if not term or not sentence:
@@ -5504,7 +7159,7 @@ async def create_item(payload: ItemCreate):
     lemma = (
         payload.lemma.strip()
         if payload.lemma and payload.lemma.strip()
-        else (term if len(term.split()) > 1 else await asyncio.to_thread(get_lemma, term))
+        else (term if len(term.split()) > 1 else await asyncio.to_thread(get_lemma, term, active_lang))
     )
 
     with get_db_connection() as conn:
@@ -5522,14 +7177,17 @@ async def create_item(payload: ItemCreate):
         if custom_audio_file and not _MUSIC_CLIP_FILE_RE.fullmatch(custom_audio_file):
             custom_audio_file = ""
 
+        card_direction = normalize_card_direction(
+            payload.card_direction or get_setting("card_direction", DEFAULT_CARD_DIRECTION)
+        )
         cursor = conn.execute(
             """
             INSERT INTO items (
                 text_id, term, lemma, sentence, translation, ipa, definition,
-                examples_json, voice, speech_rate, source_type, card_mode, created_at,
-                synced_anki, target_deck, custom_audio_file
+                examples_json, voice, speech_rate, source_type, card_mode, card_direction, created_at,
+                synced_anki, target_deck, custom_audio_file, lang
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, 0, '', ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, 0, '', ?, ?)
             """,
             (
                 payload.text_id,
@@ -5544,15 +7202,18 @@ async def create_item(payload: ItemCreate):
                 speech_rate,
                 source_type,
                 card_mode,
+                card_direction,
                 custom_audio_file,
+                active_lang,
             ),
         )
         conn.commit()
         row = conn.execute(
             """
             SELECT id, text_id, term, lemma, sentence, translation, ipa, definition,
-                   examples_json, voice, speech_rate, source_type, card_mode, created_at,
-                   synced_anki, target_deck, sent_at, custom_audio_file
+                   examples_json, voice, speech_rate, source_type, card_mode, card_direction, created_at,
+                   synced_anki, target_deck, sent_at, custom_audio_file,
+                   COALESCE(NULLIF(lang, ''), 'en') AS lang
             FROM items
             WHERE id = ?
             """,
@@ -5561,11 +7222,16 @@ async def create_item(payload: ItemCreate):
 
     _record_daily_card_activity(created_delta=1)
 
+    target_deck = (
+        payload.deck_name.strip()
+        if payload.deck_name and payload.deck_name.strip() and payload.deck_name.strip() != ANKI_DECK_NAME
+        else get_deck_for_lang(active_lang)
+    )
     dup = await asyncio.to_thread(
-        check_anki_duplicate_sync, term, payload.deck_name, lemma
+        check_anki_duplicate_sync, term, target_deck, lemma
     )
     warning = (
-        f"Possível duplicata encontrada no baralho '{payload.deck_name}' ({dup['count']} nota(s))."
+        f"Possível duplicata encontrada no baralho '{target_deck}' ({dup['count']} nota(s))."
         if dup["exists"]
         else None
     )
@@ -5582,7 +7248,7 @@ async def _update_item_record(item_id: int, payload: ItemUpdate) -> dict:
         existing = conn.execute(
             """
             SELECT id, text_id, term, lemma, sentence, translation, ipa, definition,
-                   examples_json, voice, speech_rate, source_type, card_mode, created_at,
+                   examples_json, voice, speech_rate, source_type, card_mode, card_direction, created_at,
                    synced_anki, target_deck, sent_at
             FROM items
             WHERE id = ?
@@ -5652,6 +7318,13 @@ async def _update_item_record(item_id: int, payload: ItemUpdate) -> dict:
             if payload.card_mode is not None
             else normalize_card_mode(existing["card_mode"])
         )
+        card_direction = (
+            normalize_card_direction(payload.card_direction)
+            if payload.card_direction is not None
+            else normalize_card_direction(
+                existing["card_direction"] if "card_direction" in existing.keys() else DEFAULT_CARD_DIRECTION
+            )
+        )
         synced_anki = (
             int(payload.synced_anki)
             if payload.synced_anki is not None
@@ -5675,7 +7348,7 @@ async def _update_item_record(item_id: int, payload: ItemUpdate) -> dict:
             UPDATE items
             SET text_id = ?, term = ?, lemma = ?, sentence = ?, translation = ?,
                 ipa = ?, definition = ?, examples_json = ?, voice = ?,
-                speech_rate = ?, source_type = ?, card_mode = ?, synced_anki = ?,
+                speech_rate = ?, source_type = ?, card_mode = ?, card_direction = ?, synced_anki = ?,
                 target_deck = ?, sent_at = ?
             WHERE id = ?
             """,
@@ -5692,6 +7365,7 @@ async def _update_item_record(item_id: int, payload: ItemUpdate) -> dict:
                 speech_rate,
                 source_type,
                 card_mode,
+                card_direction,
                 synced_anki,
                 target_deck,
                 sent_at,
@@ -5702,8 +7376,9 @@ async def _update_item_record(item_id: int, payload: ItemUpdate) -> dict:
         updated = conn.execute(
             """
             SELECT id, text_id, term, lemma, sentence, translation, ipa, definition,
-                   examples_json, voice, speech_rate, source_type, card_mode, created_at,
-                   synced_anki, target_deck, sent_at
+                   examples_json, voice, speech_rate, source_type, card_mode, card_direction, created_at,
+                   synced_anki, target_deck, sent_at, custom_audio_file,
+                   COALESCE(NULLIF(lang, ''), 'en') AS lang
             FROM items
             WHERE id = ?
             """,
@@ -5735,11 +7410,13 @@ def delete_item(item_id: int):
 @app.post("/api/items/send-batch", response_model=BatchSyncResponse)
 async def send_batch_to_anki(
     payload: Optional[SendAnkiRequest] = Body(default=None),
+    lang: Optional[str] = Query(default=None),
 ):
-    deck_name = (
+    active_lang = normalize_lang_code(lang or get_active_lang())
+    explicit_deck = (
         payload.deck_name.strip()
         if payload and payload.deck_name and payload.deck_name.strip()
-        else ANKI_DECK_NAME
+        else None
     )
     override_voice = payload.voice if payload and payload.voice else None
     override_rate = payload.rate if payload and payload.rate else None
@@ -5747,11 +7424,12 @@ async def send_batch_to_anki(
     with get_db_connection() as conn:
         pending_rows = conn.execute(
             """
-            SELECT id, term, voice, speech_rate
+            SELECT id, term, voice, speech_rate, COALESCE(NULLIF(lang, ''), 'en') AS lang
             FROM items
-            WHERE synced_anki = 0
+            WHERE synced_anki = 0 AND COALESCE(NULLIF(lang, ''), 'en') = ?
             ORDER BY id ASC
-            """
+            """,
+            (active_lang,),
         ).fetchall()
 
     sent_count = 0
@@ -5759,9 +7437,11 @@ async def send_batch_to_anki(
 
     for row in pending_rows:
         try:
-            card_voice = normalize_voice(row["voice"] or override_voice)
+            row_lang = normalize_lang_code(row["lang"])
+            target_deck = explicit_deck or get_deck_for_lang(row_lang)
+            card_voice = normalize_voice(row["voice"] or override_voice, lang=row_lang)
             card_rate = normalize_speech_rate(row["speech_rate"] or override_rate)
-            await _send_single_item_to_anki(row["id"], deck_name, card_voice, card_rate)
+            await _send_single_item_to_anki(row["id"], target_deck, card_voice, card_rate)
             sent_count += 1
         except HTTPException as exc:
             errors.append(
@@ -5787,11 +7467,12 @@ async def send_item_to_anki(
     deck_name = (
         payload.deck_name.strip()
         if payload and payload.deck_name and payload.deck_name.strip()
-        else ANKI_DECK_NAME
+        else None
     )
     voice = payload.voice if payload and payload.voice else None
     rate = payload.rate if payload and payload.rate else None
-    return await _send_single_item_to_anki(item_id, deck_name, voice, rate)
+    card_direction = payload.card_direction if payload and payload.card_direction else None
+    return await _send_single_item_to_anki(item_id, deck_name, voice, rate, card_direction=card_direction)
 
 
 # --- Browser Extension Clipper Integration ---
@@ -5828,15 +7509,51 @@ def resolve_extension_dir() -> Path:
 
 @app.get("/api/extension/health")
 def extension_health():
+    settings = get_all_settings_payload()
     return {
         "status": "ok",
         "app": "Sentence Miner",
+        "models": [ANKI_MODEL_NAME, ANKI_MONOLINGUAL_MODEL_NAME],
+        "target_lang": settings["target_lang"],
+        "active_deck": settings["active_deck"],
+    }
+
+
+@app.get("/api/extension/state")
+def extension_state():
+    settings = get_all_settings_payload()
+    known_words = sorted(_load_exact_known_words_from_db(settings["target_lang"]))
+    tier_info = compute_auto_tier_info(
+        len(known_words),
+        auto_enabled=settings.get("auto_card_tier", True),
+    )
+    return {
+        "status": "ok",
+        "app": "Sentence Miner",
+        "target_lang": settings["target_lang"],
+        "active_deck": settings["active_deck"],
+        "anki_url": settings["anki_url"],
+        "onboarding_completed": settings["onboarding_completed"],
+        "lang_decks": settings["lang_decks"],
+        "card_direction": settings["card_direction"],
+        "auto_card_tier": settings.get("auto_card_tier", True),
+        "quick_review_mode": settings.get("quick_review_mode", False),
+        "known_count": tier_info["known_count"],
+        "auto_tier": tier_info["auto_tier"],
+        "suggested_card_mode": tier_info["suggested_card_mode"],
+        "false_friends": get_false_friends_map(settings["target_lang"]),
+        "known_words": known_words,
         "models": [ANKI_MODEL_NAME, ANKI_MONOLINGUAL_MODEL_NAME],
     }
 
 
 @app.post(
     "/api/extension/open-folder",
+    response_model=ExtensionFolderResponse,
+    dependencies=[Depends(_require_local_ui_origin)],
+)
+@app.post(
+    "/api/system/open-extension-folder",
     response_model=ExtensionFolderResponse,
     dependencies=[Depends(_require_local_ui_origin)],
 )
@@ -5872,13 +7589,17 @@ async def extension_capture(payload: ExtensionCaptureRequest):
             detail="Os campos 'term' e 'sentence' são obrigatórios.",
         )
 
+    active_lang = normalize_lang_code(payload.lang or get_active_lang())
     card_mode = normalize_card_mode(payload.card_mode)
-    selected_voice = normalize_voice(payload.voice)
+    card_direction = normalize_card_direction(
+        payload.card_direction or get_setting("card_direction", DEFAULT_CARD_DIRECTION)
+    )
+    selected_voice = normalize_voice(payload.voice, lang=active_lang)
     selected_rate = normalize_speech_rate(payload.speech_rate)
-    clean_deck = (payload.deck_name or ANKI_DECK_NAME).strip() or ANKI_DECK_NAME
+    clean_deck = (payload.deck_name or "").strip() or get_deck_for_lang(active_lang)
     translation_override = (payload.translation_override or "").strip()
 
-    # a) Run full linguistic enrichment pipeline (NLTK lemma, IPA, dictionaryapi.dev, PT translation, example)
+    # a) Run full linguistic enrichment pipeline (lemma, IPA, dictionaryapi.dev, PT translation, example)
     lemma = clean_term
     ipa = ""
     definition = ""
@@ -5890,6 +7611,7 @@ async def extension_capture(payload: ExtensionCaptureRequest):
             clean_term,
             clean_sentence,
             skip_translation=bool(translation_override),
+            source_lang=active_lang,
         )
         lemma = (lookup_data.get("lemma") or clean_term).strip()
         ipa = (lookup_data.get("ipa") or "").strip()
@@ -5918,12 +7640,12 @@ async def extension_capture(payload: ExtensionCaptureRequest):
         lemma = (
             clean_term
             if len(clean_term.split()) > 1
-            else await asyncio.to_thread(get_lemma, clean_term)
+            else await asyncio.to_thread(get_lemma, clean_term, active_lang)
         )
 
     if not translation:
         try:
-            translation = await asyncio.to_thread(translate_to_pt, clean_sentence)
+            translation = await asyncio.to_thread(translate_to_pt, clean_sentence, active_lang)
         except Exception:
             translation = ""
 
@@ -5935,10 +7657,10 @@ async def extension_capture(payload: ExtensionCaptureRequest):
             """
             INSERT INTO items (
                 text_id, term, lemma, sentence, translation, ipa, definition,
-                examples_json, voice, speech_rate, source_type, card_mode, created_at,
-                synced_anki, target_deck
+                examples_json, voice, speech_rate, source_type, card_mode, card_direction, created_at,
+                synced_anki, target_deck, lang
             )
-            VALUES (NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'extension', ?, CURRENT_TIMESTAMP, 0, '')
+            VALUES (NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'extension', ?, ?, CURRENT_TIMESTAMP, 0, '', ?)
             """,
             (
                 clean_term,
@@ -5951,6 +7673,8 @@ async def extension_capture(payload: ExtensionCaptureRequest):
                 selected_voice,
                 selected_rate,
                 card_mode,
+                card_direction,
+                active_lang,
             ),
         )
         conn.commit()
@@ -5993,7 +7717,7 @@ async def extension_capture(payload: ExtensionCaptureRequest):
         "anki_model": anki_model,
         "anki_note_id": anki_note_id,
         "warning": warning,
-        "false_friend_warning": detect_false_friend(clean_term, lemma) or None,
+        "false_friend_warning": detect_false_friend(clean_term, lemma, source_lang=active_lang) or None,
     }
 
 
@@ -6097,6 +7821,74 @@ def api_get_autostart():
 )
 def api_set_autostart(payload: AutostartRequest):
     return set_autostart_enabled(payload.enabled)
+
+
+CONFIG_FILE_PATH = APP_DATA_DIR / "config.json"
+anki_launched_by_sm: bool = False
+
+
+def _load_app_config() -> dict:
+    try:
+        if CONFIG_FILE_PATH.exists():
+            data = json.loads(CONFIG_FILE_PATH.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                return data
+    except Exception:
+        pass
+    return {}
+
+
+def _save_app_config(data: dict) -> None:
+    try:
+        APP_DATA_DIR.mkdir(parents=True, exist_ok=True)
+        CONFIG_FILE_PATH.write_text(
+            json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8"
+        )
+    except Exception:
+        pass
+
+
+def get_auto_manage_anki() -> bool:
+    cfg = _load_app_config()
+    if "auto_manage_anki" not in cfg:
+        return True
+    return bool(cfg["auto_manage_anki"])
+
+
+def set_auto_manage_anki(enabled: bool) -> dict:
+    cfg = _load_app_config()
+    cfg["auto_manage_anki"] = bool(enabled)
+    _save_app_config(cfg)
+    return {
+        "auto_manage_anki": bool(enabled),
+        "anki_launched_by_sm": bool(anki_launched_by_sm),
+    }
+
+
+def set_anki_launched_by_sm(launched: bool) -> None:
+    global anki_launched_by_sm
+    anki_launched_by_sm = bool(launched)
+
+
+@app.get(
+    "/api/system/anki-lifecycle",
+    response_model=AnkiLifecycleResponse,
+    dependencies=[Depends(_require_local_ui_origin)],
+)
+def api_get_anki_lifecycle():
+    return {
+        "auto_manage_anki": get_auto_manage_anki(),
+        "anki_launched_by_sm": bool(anki_launched_by_sm),
+    }
+
+
+@app.post(
+    "/api/system/anki-lifecycle",
+    response_model=AnkiLifecycleResponse,
+    dependencies=[Depends(_require_local_ui_origin)],
+)
+def api_set_anki_lifecycle(payload: AnkiLifecycleRequest):
+    return set_auto_manage_anki(payload.auto_manage_anki)
 
 
 if __name__ == "__main__":

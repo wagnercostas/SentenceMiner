@@ -10,6 +10,11 @@
   pointer-events: none;
 }
 
+#sm-lang-detect-toast,
+#sm-lang-detect-toast * {
+  pointer-events: auto !important;
+}
+
 /* Unified Sentence Miner terracotta text selection color */
 ::selection {
   background-color: rgba(223, 115, 55, 0.32) !important;
@@ -19,10 +24,19 @@
 /* Unified known vocabulary visual highlight (exact match, matching desktop reader) */
 .sm-known-word,
 .sm-ext-known-word {
+  display: inline !important;
+  width: auto !important;
+  height: auto !important;
+  float: none !important;
+  margin: 0 !important;
+  padding: 0 2px !important;
+  font-size: inherit !important;
+  font-weight: inherit !important;
+  line-height: inherit !important;
+  vertical-align: baseline !important;
   background-color: rgba(34, 197, 94, 0.14) !important;
   border-bottom: 1.5px solid rgba(34, 197, 94, 0.65) !important;
   border-radius: 3px !important;
-  padding: 0 2px !important;
   transition: background-color 0.15s ease !important;
 }
 
@@ -31,10 +45,38 @@
   background-color: rgba(34, 197, 94, 0.25) !important;
 }
 
+/* False friends (EN/ES -> PT) distinct purple highlight */
+.sm-false-friend {
+  display: inline !important;
+  width: auto !important;
+  height: auto !important;
+  float: none !important;
+  margin: 0 !important;
+  padding: 0 2px !important;
+  font-size: inherit !important;
+  font-weight: inherit !important;
+  line-height: inherit !important;
+  vertical-align: baseline !important;
+  background-color: rgba(168, 85, 247, 0.22) !important;
+  border-bottom: 2px solid #a855f7 !important;
+  border-radius: 3px !important;
+}
+
 /* Page i+1 X-Ray Scanner: unknown words dotted underline */
-.sm-xray-unknown {
+.sm-xray-unknown,
+.sm-xray-word {
+  display: inline !important;
+  width: auto !important;
+  height: auto !important;
+  float: none !important;
+  margin: 0 !important;
+  padding: 0 2px !important;
+  font-size: inherit !important;
+  font-weight: inherit !important;
+  line-height: inherit !important;
+  vertical-align: baseline !important;
   border-bottom: 1.5px dotted #df7337 !important;
-  border-radius: 2px !important;
+  border-radius: 3px !important;
   cursor: pointer !important;
   transition: background-color 0.14s ease !important;
 }

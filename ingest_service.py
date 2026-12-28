@@ -130,7 +130,73 @@ def _fetch_youtube_title(video_id: str) -> str:
                 return title[:180]
     except Exception:
         pass
+    try:
+        import yt_dlp
+
+        with yt_dlp.YoutubeDL(
+            {"quiet": True, "no_warnings": True, "skip_download": True, "noplaylist": True, "socket_timeout": 15}
+        ) as ydl:
+            info = ydl.extract_info(f"https://www.youtube.com/watch?v={video_id}", download=False)
+            if isinstance(info, dict):
+                title = str(info.get("title") or "").strip()
+                if title:
+                    return title[:180]
+    except Exception:
+        pass
     return f"YouTube ({video_id})"
+
+
+def download_youtube_video_audio(video_id: str) -> tuple[str, str]:
+    """
+    Downloads the audio track of a YouTube video into audio_cache as media_<hash>.<ext>
+    so serve_paired_media (/api/media/<filename>) can stream it locally even when
+    YouTube embedding is disabled. Returns (real_title, media_url).
+    """
+    if not video_id or not _VIDEO_ID_STRICT_RE.fullmatch(video_id):
+        return "", ""
+    from audio_service import get_audio_cache_dir
+
+    cache_dir = get_audio_cache_dir()
+    vid_hash = hashlib.sha1(f"yt_video::{video_id}".encode("utf-8")).hexdigest()[:16]
+    stem = f"media_{vid_hash}"
+    existing = None
+    for ext in ("m4a", "mp3", "mp4", "wav"):
+        cand = cache_dir / f"{stem}.{ext}"
+        if cand.exists() and cand.stat().st_size > 0:
+            existing = cand
+            break
+
+    real_title = ""
+    try:
+        import yt_dlp
+
+        ydl_opts = {
+            "format": "bestaudio[ext=m4a]/bestaudio[ext=mp3]/bestaudio/best",
+            "outtmpl": str(cache_dir / f"{stem}.%(ext)s"),
+            "quiet": True,
+            "no_warnings": True,
+            "noplaylist": True,
+            "socket_timeout": 20,
+        }
+        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+            info = ydl.extract_info(
+                f"https://www.youtube.com/watch?v={video_id}",
+                download=(existing is None),
+            )
+            if isinstance(info, dict):
+                real_title = str(info.get("title") or "").strip()[:180]
+    except Exception:
+        pass
+
+    if existing is None:
+        for ext in ("m4a", "mp3", "mp4", "wav"):
+            cand = cache_dir / f"{stem}.{ext}"
+            if cand.exists() and cand.stat().st_size > 0:
+                existing = cand
+                break
+
+    media_url = f"/api/media/{existing.name}" if existing is not None else ""
+    return real_title, media_url
 
 
 def _merge_timed_cues(raw_cues: list[dict], max_chars: int = 180) -> list[dict]:
@@ -212,14 +278,41 @@ def _segments_to_paragraphs(segments: list[dict], max_chars: int = 480) -> str:
     return "\n\n".join(paragraphs)
 
 
-def extract_youtube_transcript_with_segments(
+_LANG_REGION_CODES: dict[str, list[str]] = {
+    "en": ["en", "en-US", "en-GB", "en-AU", "en-CA"],
+    "de": ["de", "de-DE", "de-AT", "de-CH"],
+    "es": ["es", "es-ES", "es-MX", "es-419", "es-AR"],
+    "fr": ["fr", "fr-FR", "fr-CA"],
+    "it": ["it", "it-IT"],
+    "pt": ["pt", "pt-BR", "pt-PT"],
+    "ru": ["ru", "ru-RU"],
+    "ko": ["ko", "ko-KR"],
+    "ja": ["ja", "ja-JP"],
+    "zh": ["zh", "zh-Hans", "zh-Hant", "zh-CN", "zh-TW"],
+    "nl": ["nl", "nl-NL", "nl-BE"],
+    "pl": ["pl", "pl-PL"],
+    "tr": ["tr", "tr-TR"],
+}
+
+
+def _prioritized_lang_codes(target_lang: str = "en") -> list[str]:
+    clean = str(target_lang or "en").strip().lower().split("-")[0] or "en"
+    base = list(_LANG_REGION_CODES.get(clean, [clean, f"{clean}-{clean.upper()}"]))
+    if clean not in base:
+        base.insert(0, clean)
+    return base
+
+
+def extract_youtube_transcript_with_meta(
     url: str,
-) -> tuple[str, str, str, list[dict]]:
+    target_lang: str = "en",
+) -> dict:
     video_id = extract_youtube_video_id(url)
     if not video_id:
         raise ValueError("URL do YouTube inválida. Informe um link válido de vídeo.")
 
-    en_codes = ["en", "en-US", "en-GB", "en-AU", "en-CA"]
+    clean_lang = str(target_lang or "en").strip().lower().split("-")[0] or "en"
+    lang_codes = _prioritized_lang_codes(clean_lang)
 
     # Support both youtube-transcript-api v1.x (instance methods) and v0.x (class methods)
     if hasattr(YouTubeTranscriptApi, "list_transcripts"):
@@ -229,27 +322,37 @@ def extract_youtube_transcript_with_segments(
         transcript_list = api.list(video_id)
 
     selected = None
+    transcript_lang_mismatch = False
+    actual_lang = clean_lang
     try:
-        selected = transcript_list.find_manually_created_transcript(en_codes)
+        selected = transcript_list.find_manually_created_transcript(lang_codes)
     except Exception:
         pass
 
     if selected is None:
         try:
-            selected = transcript_list.find_generated_transcript(en_codes)
+            selected = transcript_list.find_generated_transcript(lang_codes)
         except Exception:
             pass
 
     if selected is None:
         for tr in transcript_list:
             lang_code = getattr(tr, "language_code", "") or ""
-            if lang_code.lower().startswith("en"):
+            if lang_code.lower().split("-")[0] == clean_lang:
                 selected = tr
                 break
 
+    if selected is None and clean_lang != "en":
+        # Fall back explicitly and flag mismatch so UI warns the user
+        for tr in transcript_list:
+            selected = tr
+            actual_lang = (getattr(tr, "language_code", "") or "en").lower().split("-")[0]
+            transcript_lang_mismatch = actual_lang != clean_lang
+            break
+
     if selected is None:
         raise RuntimeError(
-            "Nenhuma legenda/transcrição em inglês encontrada para este vídeo."
+            f"Nenhuma legenda/transcrição em '{clean_lang}' encontrada para este vídeo."
         )
 
     fetched = selected.fetch()
@@ -284,7 +387,22 @@ def extract_youtube_transcript_with_segments(
     segments = _merge_timed_cues(raw_cues, max_chars=180)
     content = _segments_to_paragraphs(segments, max_chars=480)
     title = _fetch_youtube_title(video_id)
-    return title, content, video_id, segments
+    return {
+        "title": title,
+        "content": content,
+        "video_id": video_id,
+        "segments": segments,
+        "transcript_lang_mismatch": transcript_lang_mismatch,
+        "actual_lang": actual_lang,
+    }
+
+
+def extract_youtube_transcript_with_segments(
+    url: str,
+    target_lang: str = "en",
+) -> tuple[str, str, str, list[dict]]:
+    res = extract_youtube_transcript_with_meta(url, target_lang=target_lang)
+    return res["title"], res["content"], res["video_id"], res["segments"]
 
 
 def extract_youtube_transcript(url: str) -> tuple[str, str]:
@@ -783,10 +901,55 @@ _LRC_TIME_TAG_RE = re.compile(r"\[(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?\]")
 _VIDEO_ID_STRICT_RE = re.compile(r"^[A-Za-z0-9_-]{11}$")
 
 
+MUSIC_CACHE_MAX_BYTES = int(os.getenv("SM_MUSIC_CACHE_MAX_BYTES", str(1024 * 1024 * 1024)))
+
+
 def get_music_cache_dir() -> Path:
     cache_dir = Path(os.getenv("APPDATA", ".")) / "SentenceMiner" / "music_cache"
     cache_dir.mkdir(parents=True, exist_ok=True)
     return cache_dir
+
+
+def prune_music_cache_lru(
+    max_bytes: int = MUSIC_CACHE_MAX_BYTES,
+    exclude_video_id: str = "",
+) -> int:
+    """Prune oldest files in music_cache by mtime when total size exceeds max_bytes."""
+    if max_bytes <= 0:
+        return 0
+    music_dir = get_music_cache_dir()
+    files: list[tuple[float, int, Path]] = []
+    total_size = 0
+    try:
+        for p in music_dir.iterdir():
+            if not p.is_file():
+                continue
+            try:
+                st = p.stat()
+                total_size += st.st_size
+                files.append((st.st_mtime, st.st_size, p))
+            except OSError:
+                continue
+    except OSError:
+        return 0
+
+    if total_size <= max_bytes:
+        return 0
+
+    files.sort(key=lambda item: item[0])
+    removed = 0
+    for _mtime, fsize, fpath in files:
+        if total_size <= max_bytes:
+            break
+        if exclude_video_id and exclude_video_id in fpath.name:
+            continue
+        try:
+            fpath.unlink()
+            total_size -= fsize
+            removed += 1
+        except OSError:
+            continue
+    return removed
 
 
 def clean_music_metadata(
@@ -928,7 +1091,7 @@ def _download_cover_image(thumbnail_url: str, target_jpg: Path) -> bool:
         return False
 
 
-def ingest_youtube_music(youtube_url: str) -> dict:
+def ingest_youtube_music(youtube_url: str, target_lang: str = "en") -> dict:
     """
     Downloads YouTube/YouTube Music audio, cover art, metadata, and fetches
     synchronized .lrc lyrics (via syncedlyrics, with fallback to YouTube captions).
@@ -1039,7 +1202,8 @@ def ingest_youtube_music(youtube_url: str) -> dict:
     if not lyrics_lines:
         try:
             _yt_title, _yt_text, _vid, segments = extract_youtube_transcript_with_segments(
-                canonical_url
+                canonical_url,
+                target_lang=target_lang,
             )
             fallback_lines: list[dict] = []
             for idx, seg in enumerate(segments or []):
@@ -1062,6 +1226,7 @@ def ingest_youtube_music(youtube_url: str) -> dict:
         except Exception:
             pass
 
+    prune_music_cache_lru(exclude_video_id=video_id)
     return {
         "video_id": video_id,
         "youtube_url": canonical_url,

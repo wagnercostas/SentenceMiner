@@ -28,7 +28,7 @@ except Exception:
 APP_HOST = "127.0.0.1"
 APP_PORT = 8000
 APP_URL = f"http://{APP_HOST}:{APP_PORT}"
-ANKI_CONNECT_URL = "http://127.0.0.1:8765"
+ANKI_CONNECT_URL = "http://127.0.0.1:8766"
 APP_DATA_DIR = Path(os.getenv("APPDATA", ".")) / "SentenceMiner"
 CONFIG_PATH = APP_DATA_DIR / "config.json"
 LOG_PATH = APP_DATA_DIR / "desktop.log"
@@ -61,12 +61,16 @@ _ensure_safe_stdio()
 
 from app import (  # noqa: E402
     app as fastapi_app,
+    get_auto_manage_anki,
     get_resource_path,
     is_autostart_enabled,
+    set_anki_launched_by_sm,
     set_autostart_enabled,
+    set_auto_manage_anki,
 )
 
-anki_started_by_us = False
+anki_launched_by_sm = False
+anki_started_by_us = False  # backward-compatible alias kept in sync with anki_launched_by_sm
 _anki_pid: Optional[int] = None
 _closing_handled = False
 _allow_real_exit = False
@@ -291,18 +295,43 @@ def show_anki_windows() -> None:
                 log_event(f"Falha ao abrir Anki Desktop: {exc}")
 
 
-def start_anki_background(allow_prompt: bool = True) -> bool:
-    global anki_started_by_us, _anki_pid
+def _set_anki_launched_flag(launched: bool) -> None:
+    global anki_launched_by_sm, anki_started_by_us
+    anki_launched_by_sm = bool(launched)
+    anki_started_by_us = anki_launched_by_sm
+    try:
+        set_anki_launched_by_sm(anki_launched_by_sm)
+    except Exception:
+        pass
+
+
+def is_auto_manage_anki_enabled() -> bool:
+    cfg = _load_config()
+    if "auto_manage_anki" in cfg:
+        return bool(cfg["auto_manage_anki"])
+    try:
+        return bool(get_auto_manage_anki())
+    except Exception:
+        return True
+
+
+def start_anki_background(allow_prompt: bool = False) -> bool:
+    global _anki_pid
 
     if is_anki_running():
-        anki_started_by_us = False
-        log_event("Anki já estava em execução. Mantendo controle com o usuário.")
+        _set_anki_launched_flag(False)
+        log_event("Anki já estava em execução. Mantendo controle com o usuário (anki_launched_by_sm=False).")
         return True
+
+    if not is_auto_manage_anki_enabled():
+        _set_anki_launched_flag(False)
+        log_event("Gerenciamento automático do Anki desativado (auto_manage_anki=False); mantendo Anki fechado.")
+        return False
 
     anki_exe = _find_anki_executable(allow_prompt=allow_prompt)
     if not anki_exe:
-        anki_started_by_us = False
-        log_event("anki.exe não encontrado; continuando sem iniciar o Anki.")
+        _set_anki_launched_flag(False)
+        log_event("anki.exe não encontrado nos caminhos padrão; continuando sem iniciar o Anki.")
         return False
 
     try:
@@ -318,10 +347,10 @@ def start_anki_background(allow_prompt: bool = True) -> bool:
             close_fds=True,
         )
         _anki_pid = proc.pid
-        anki_started_by_us = True
-        log_event(f"Anki iniciado minimizado em segundo plano (PID {proc.pid}): {anki_exe}")
+        _set_anki_launched_flag(True)
+        log_event(f"Anki iniciado em segundo plano (PID {proc.pid}, anki_launched_by_sm=True): {anki_exe}")
     except Exception as exc:
-        anki_started_by_us = False
+        _set_anki_launched_flag(False)
         _anki_pid = None
         log_event(f"Erro ao iniciar Anki em segundo plano: {exc}")
         return False
@@ -403,6 +432,8 @@ def _wait_for_backend(timeout: float = 15.0) -> bool:
 # --- Silent Startup Maintenance (Audio Cache Cleanup & Online SQLite Backup) ---
 
 AUDIO_CACHE_MAX_AGE_SECONDS = 7 * 86400
+MUSIC_CACHE_MAX_BYTES = 500 * 1024 * 1024
+MUSIC_CACHE_MIN_AGE_SECONDS = 3 * 86400
 MAX_DB_BACKUPS = 5
 
 
@@ -450,6 +481,36 @@ def run_startup_maintenance(app_data_dir: Optional[Path] = None) -> dict:
                 )
     except Exception as exc:
         log_event(f"Falha silenciosa na limpeza de audio_cache: {exc}")
+
+    # 1b. Enforce configurable size cap (500 MB) on music_cache/ preserving recent tracks (< 3 days)
+    try:
+        music_cache_dir = base_dir / "music_cache"
+        if music_cache_dir.is_dir():
+            now_ts = time.time()
+            media_entries = []
+            total_bytes = 0
+            for entry in list(music_cache_dir.iterdir()):
+                if not entry.is_file():
+                    continue
+                try:
+                    st = entry.stat()
+                    total_bytes += st.st_size
+                    if entry.suffix.lower() in {".m4a", ".mp3", ".mp4", ".webm"} and (now_ts - st.st_mtime) > MUSIC_CACHE_MIN_AGE_SECONDS:
+                        media_entries.append((st.st_mtime, st.st_size, entry))
+                except OSError:
+                    continue
+            if total_bytes > MUSIC_CACHE_MAX_BYTES and media_entries:
+                media_entries.sort(key=lambda t: t[0])
+                for _mtime, fsize, entry in media_entries:
+                    if total_bytes <= MUSIC_CACHE_MAX_BYTES:
+                        break
+                    try:
+                        entry.unlink()
+                        total_bytes -= fsize
+                    except OSError:
+                        continue
+    except Exception as exc:
+        log_event(f"Falha silenciosa na limpeza de music_cache: {exc}")
 
     # 2. Rotating safe online SQLite backup (max 1 per day, keep 5 most recent)
     try:
@@ -588,32 +649,39 @@ def show_main_window() -> None:
         pass
 
 
+def shutdown_managed_anki() -> None:
+    """Sync AnkiWeb and gracefully close Anki via AnkiConnect ONLY if launched by SentenceMiner.
+
+    NEVER uses taskkill or terminate() on anki.exe so .anki2 saving and exit sync complete cleanly.
+    """
+    if not anki_launched_by_sm:
+        log_event("Anki não foi iniciado pelo SentenceMiner (anki_launched_by_sm=False); mantendo aberto.")
+        return
+
+    url = ANKI_CONNECT_URL
+    try:
+        # 1. Força sincronização completa (cards + áudios) com o AnkiWeb antes de fechar
+        sync_resp = requests.post(url, json={"action": "sync", "version": 6}, timeout=15)
+        log_event(f"Sincronização AnkiWeb antes de sair: HTTP {sync_resp.status_code}")
+    except Exception as exc:
+        log_event(f"Falha ao sincronizar AnkiWeb antes de sair: {exc}")
+
+    try:
+        # 2. Encerra o Anki de forma limpa via AnkiConnect (sem matar o processo anki.exe à força)
+        exit_resp = requests.post(url, json={"action": "guiExitAnki", "version": 6}, timeout=5)
+        log_event(f"Encerramento limpo do Anki solicitado via guiExitAnki: HTTP {exit_resp.status_code}")
+    except Exception as exc:
+        log_event(f"Falha ao solicitar guiExitAnki: {exc}")
+
+
 def perform_real_shutdown() -> None:
     global _closing_handled
     if _closing_handled:
         return
     _closing_handled = True
 
-    log_event("Encerrando Sentence Miner: iniciando sincronização com AnkiWeb...")
-    if is_anki_running():
-        sync_ankiweb_now()
-
-        if anki_started_by_us:
-            try:
-                exit_resp = requests.post(
-                    ANKI_CONNECT_URL,
-                    json={"action": "guiExitAnki", "version": 6},
-                    timeout=10,
-                )
-                log_event(
-                    f"Encerramento gracioso do Anki solicitado: HTTP {exit_resp.status_code}"
-                )
-            except Exception as exc:
-                log_event(f"Falha ao encerrar Anki via guiExitAnki: {exc}")
-        else:
-            log_event("Anki foi aberto pelo usuário previamente; mantendo Anki aberto.")
-    else:
-        log_event("AnkiConnect não estava ativo no encerramento.")
+    log_event("Encerrando Sentence Miner via menu da bandeja...")
+    shutdown_managed_anki()
 
     if _tray_icon is not None:
         try:
@@ -667,6 +735,19 @@ def _on_tray_toggle_autostart(icon, _item) -> None:
         log_event(f"Erro ao alternar autostart via bandeja: {exc}")
 
 
+def _on_tray_toggle_auto_manage_anki(icon, _item) -> None:
+    try:
+        next_state = not is_auto_manage_anki_enabled()
+        set_auto_manage_anki(next_state)
+        log_event(f"Gerenciamento automático do Anki alterado via bandeja: {next_state}")
+        try:
+            icon.update_menu()
+        except Exception:
+            pass
+    except Exception as exc:
+        log_event(f"Erro ao alternar gerenciamento automático do Anki: {exc}")
+
+
 def _on_tray_quit(_icon, _item) -> None:
     global _allow_real_exit
     _allow_real_exit = True
@@ -704,6 +785,11 @@ def start_system_tray() -> None:
             _on_tray_toggle_autostart,
             checked=lambda _item: is_autostart_enabled(),
         ),
+        pystray.MenuItem(
+            "Gerenciar Anki automaticamente",
+            _on_tray_toggle_auto_manage_anki,
+            checked=lambda _item: is_auto_manage_anki_enabled(),
+        ),
         pystray.Menu.SEPARATOR,
         pystray.MenuItem("Sair (Sincronizar e Encerrar)", _on_tray_quit),
     )
@@ -736,7 +822,12 @@ def main() -> None:
         name="StartupMaintenance",
         daemon=True,
     ).start()
-    start_anki_background(allow_prompt=not start_minimized)
+    threading.Thread(
+        target=start_anki_background,
+        kwargs={"allow_prompt": False},
+        name="AnkiAutoLauncher",
+        daemon=True,
+    ).start()
     _wait_for_backend(timeout=15.0)
 
     _webview_window = webview.create_window(
