@@ -143,6 +143,7 @@ ANKI_CONNECT_URL = "http://127.0.0.1:8766"
 ANKI_DECK_NAME = "Sentence Mining"
 ANKI_MODEL_NAME = "Shangrila"
 ANKI_MONOLINGUAL_MODEL_NAME = "Shangrila Monolingue"
+_SM_NOTES_QUERY = f'(note:"{ANKI_MODEL_NAME}" OR note:"{ANKI_MONOLINGUAL_MODEL_NAME}")'
 DEFAULT_CARD_MODE = "shangrila"
 ANKI_LEXICAL_CACHE_TTL = 300.0
 DEFAULT_TARGET_LANG = "en"
@@ -431,6 +432,7 @@ class LexicalProfileResponse(BaseModel):
     lang: str = DEFAULT_TARGET_LANG
     known_words: list[str]
     known_lemmas: list[str] = Field(default_factory=list)
+    mined_words: list[str] = Field(default_factory=list)
     mined_snippets: list[str] = Field(default_factory=list)
     common_words: list[str]
     manual_known_count: int = 0
@@ -838,6 +840,14 @@ class DictationItemResponse(BaseModel):
     card_mode: str
     audio_url: str
     cached: bool = False
+    error_count: int = 0
+    needs_review: bool = False
+
+
+class DictationAttemptRequest(BaseModel):
+    item_id: int
+    score: int = Field(ge=0, le=100)
+    missed_words: list[str] = Field(default_factory=list, max_length=200)
 
 
 class DictationQueueResponse(BaseModel):
@@ -1347,6 +1357,19 @@ def init_db() -> None:
 
         conn.execute(
             """
+            CREATE TABLE IF NOT EXISTS dictation_stats (
+                item_id INTEGER PRIMARY KEY,
+                attempts INTEGER NOT NULL DEFAULT 0,
+                error_count INTEGER NOT NULL DEFAULT 0,
+                last_score INTEGER NOT NULL DEFAULT 0,
+                last_missed_json TEXT NOT NULL DEFAULT '[]',
+                last_practiced_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )
+            """
+        )
+
+        conn.execute(
+            """
             CREATE TABLE IF NOT EXISTS settings (
                 key TEXT PRIMARY KEY,
                 value TEXT NOT NULL DEFAULT ''
@@ -1661,7 +1684,7 @@ def _fetch_anki_known_words_sync(
     connected = False
     try:
         if active_lang == "en":
-            query = f'note:"{_escape_anki_query(ANKI_MODEL_NAME)}" -tag:lang::* OR (note:"{_escape_anki_query(ANKI_MODEL_NAME)}" tag:lang::en)'
+            query = f"{_SM_NOTES_QUERY} (-tag:lang::* OR tag:lang::en)"
         else:
             target_deck = get_deck_for_lang(active_lang)
             query = f'tag:lang::{active_lang} OR deck:"{_escape_anki_query(target_deck)}"'
@@ -1712,7 +1735,7 @@ def build_lexical_profile_sync(
             manual_words.add(norm)
 
     for row in item_rows:
-        # Only exact single-word terms go into known_words (NEVER full sentences)
+        # Mined words are being studied: they never count as known
         _collect_single_word_exact(row["term"] or "", db_card_words)
         clean_sent = " ".join((row["sentence"] or "").strip().split())
         if clean_sent:
@@ -1724,17 +1747,19 @@ def build_lexical_profile_sync(
     anki_words, anki_connected = _fetch_anki_known_words_sync(
         force_refresh=force_refresh, lang=active_lang
     )
-    combined = sorted(manual_words | db_card_words | anki_words)
+    known = sorted(manual_words)
+    mined = sorted((db_card_words | anki_words) - manual_words)
     common_words = load_common_words() if active_lang == "en" else []
     tier_info = compute_auto_tier_info(
-        len(combined),
+        len(known),
         auto_enabled=(get_setting("auto_card_tier", "1") != "0"),
     )
 
     return {
         "lang": active_lang,
-        "known_words": combined,
-        "known_lemmas": combined,
+        "known_words": known,
+        "known_lemmas": known,
+        "mined_words": mined,
         "mined_snippets": mined_snippets_list,
         "common_words": common_words,
         "manual_known_count": len(manual_words),
@@ -1975,7 +2000,7 @@ for _base, _forms in _IRREGULAR_VERB_FORMS.items():
 
 
 def _word_inflection_regex(word: str) -> str:
-    clean = re.sub(r"^[^a-zA-Z'-]+|[^a-zA-Z'-]+$", "", word).strip()
+    clean = re.sub(r"^[^\w'-]+|[^\w'-]+$", "", word).strip()
     if not clean:
         return ""
     lower = clean.lower()
@@ -2036,15 +2061,15 @@ def highlight_term_html(term: str, sentence: str) -> str:
 
     try:
         # 1. Exact contiguous match with word boundaries first (prevents "a" matching inside "saved" or "article")
-        prefix = r"\b" if re.match(r"^[A-Za-z0-9]", clean_term) else ""
-        suffix = r"\b" if re.search(r"[A-Za-z0-9]$", clean_term) else ""
+        prefix = r"\b" if re.match(r"^\w", clean_term) else ""
+        suffix = r"\b" if re.search(r"\w$", clean_term) else ""
         pattern = re.compile(f"{prefix}({re.escape(escaped_term)}){suffix}", re.IGNORECASE)
         if pattern.search(escaped_sentence):
             return pattern.sub(lambda m: f"<b>{m.group(1)}</b>", escaped_sentence)
 
         # 2. Separable / inflected phrasal verb or multi-word collocation match
         #    e.g. "rule out" in "He ruled the option out" -> "He <b>ruled</b> the option <b>out</b>"
-        term_words = [w for w in clean_term.split() if re.search(r"[a-zA-Z]", w)]
+        term_words = [w for w in clean_term.split() if re.search(r"[^\W\d_]", w)]
         if len(term_words) >= 2:
             word_patterns = [_word_inflection_regex(w) for w in term_words]
             if all(word_patterns):
@@ -2123,9 +2148,7 @@ def format_anki_description_html(
         block += "</li>"
         formatted_examples.append(block)
 
-    if not (clean_ipa or clean_definition or has_distinct_lemma or formatted_examples):
-        return ""
-
+    # The term line is always kept: it is how a mature card is matched back to its word
     sections: list[str] = []
 
     if clean_term and (clean_term.lower() != clean_sentence.lower() or has_distinct_lemma):
@@ -2170,8 +2193,8 @@ def format_monolingual_sentence_cloze(term: str, sentence: str) -> str:
 
     try:
         # 1. Exact word-boundary replacement (prevents cutting substrings inside words)
-        prefix = r"\b" if re.match(r"^[A-Za-z0-9]", clean_term) else ""
-        suffix = r"\b" if re.search(r"[A-Za-z0-9]$", clean_term) else ""
+        prefix = r"\b" if re.match(r"^\w", clean_term) else ""
+        suffix = r"\b" if re.search(r"\w$", clean_term) else ""
         direct_re = re.compile(
             f"{prefix}{re.escape(escaped_term)}{suffix}", re.IGNORECASE
         )
@@ -2179,9 +2202,9 @@ def format_monolingual_sentence_cloze(term: str, sentence: str) -> str:
             return direct_re.sub(lambda _m: CLOZE_MASK_HTML, escaped_sentence)
 
         # 2. Multi-word / separable phrasal verb fallback with word boundaries
-        term_words = [w for w in clean_term.split(" ") if re.search(r"[a-zA-Z]", w)]
+        term_words = [w for w in clean_term.split(" ") if re.search(r"[^\W\d_]", w)]
         if len(term_words) >= 2:
-            word_patterns = [_word_inflection_pattern(w) for w in term_words]
+            word_patterns = [_word_inflection_regex(w) for w in term_words]
             if all(word_patterns):
                 gap = r"(\s+(?:[^\s<>,;:.!?]+(?:\s+|$)){0,6})"
                 seq_pattern = gap.join(f"({p})" for p in word_patterns)
@@ -2201,9 +2224,17 @@ def format_monolingual_sentence_cloze(term: str, sentence: str) -> str:
                         )
                     return seq_re.sub(_replace_seq, escaped_sentence)
 
+            # Words too far apart for the gap above: mask each one (same as the UI preview)
+            each_re = re.compile(
+                r"\b(?:" + "|".join(re.escape(html.escape(w)) for w in term_words) + r")\b",
+                re.IGNORECASE,
+            )
+            if each_re.search(escaped_sentence):
+                return each_re.sub(lambda _m: CLOZE_MASK_HTML, escaped_sentence)
+
         # 3. Single-word inflected fallback (e.g. lemma "rule" vs "ruled")
         if len(term_words) == 1:
-            wp = _word_inflection_pattern(term_words[0])
+            wp = _word_inflection_regex(term_words[0])
             if wp:
                 single_re = re.compile(wp, re.IGNORECASE)
                 if single_re.search(escaped_sentence):
@@ -2231,15 +2262,15 @@ def mask_spoiler_in_definition(definition: str, term: str, lemma: str = "") -> s
 
     for cand in candidates:
         try:
-            prefix = r"\b" if re.match(r"^[A-Za-z0-9]", cand) else ""
-            suffix = r"\b" if re.search(r"[A-Za-z0-9]$", cand) else ""
+            prefix = r"\b" if re.match(r"^\w", cand) else ""
+            suffix = r"\b" if re.search(r"\w$", cand) else ""
             exact_re = re.compile(f"{prefix}{re.escape(cand)}{suffix}", re.IGNORECASE)
             masked = exact_re.sub("[...]", masked)
 
             # For single-word terms/lemmas with >= 3 letters, also mask inflections
-            words = [w for w in cand.split(" ") if re.search(r"[a-zA-Z]", w)]
+            words = [w for w in cand.split(" ") if re.search(r"[^\W\d_]", w)]
             if len(words) == 1 and len(words[0]) >= 3:
-                wp = _word_inflection_pattern(words[0])
+                wp = _word_inflection_regex(words[0])
                 if wp:
                     masked = re.compile(wp, re.IGNORECASE).sub("[...]", masked)
         except Exception:
@@ -2384,31 +2415,41 @@ def sync_anki_models_styling_sync(existing_models: Optional[list[str]] = None) -
     }
 
 
-def ensure_monolingual_model() -> dict:
+def ensure_anki_models() -> dict:
     model_names = invoke_ankiconnect("modelNames", {}, timeout=5.0)
-    if not isinstance(model_names, list):
-        model_names = []
+    model_names = list(model_names) if isinstance(model_names, list) else []
 
     created = False
-    if ANKI_MONOLINGUAL_MODEL_NAME not in model_names:
+    for model_name, fields, template_name, front, back in (
+        (
+            ANKI_MODEL_NAME,
+            ["Front", "Back", "description", "Audio"],
+            "Card 1",
+            SHANGRILA_CARD_FRONT,
+            SHANGRILA_CARD_BACK,
+        ),
+        (
+            ANKI_MONOLINGUAL_MODEL_NAME,
+            ["Sentence", "Definition", "Word", "Extra", "Audio"],
+            "Card 1: Cloze + Definition -> Word",
+            MONOLINGUAL_CARD_FRONT,
+            MONOLINGUAL_CARD_BACK,
+        ),
+    ):
+        if model_name in model_names:
+            continue
         invoke_ankiconnect(
             "createModel",
             {
-                "modelName": ANKI_MONOLINGUAL_MODEL_NAME,
-                "inOrderFields": ["Sentence", "Definition", "Word", "Extra", "Audio"],
+                "modelName": model_name,
+                "inOrderFields": fields,
                 "css": UNIFIED_ANKI_CSS,
-                "cardTemplates": [
-                    {
-                        "Name": "Card 1: Cloze + Definition -> Word",
-                        "Front": MONOLINGUAL_CARD_FRONT,
-                        "Back": MONOLINGUAL_CARD_BACK,
-                    }
-                ],
+                "cardTemplates": [{"Name": template_name, "Front": front, "Back": back}],
             },
             timeout=10.0,
         )
         created = True
-        model_names = list(model_names) + [ANKI_MONOLINGUAL_MODEL_NAME]
+        model_names.append(model_name)
 
     styling_res = sync_anki_models_styling_sync(existing_models=model_names)
     return {
@@ -2556,8 +2597,9 @@ async def _send_single_item_to_anki(
         invoke_ankiconnect, "createDeck", {"deck": clean_deck}
     )
 
+    await asyncio.to_thread(ensure_anki_models)
+
     if card_mode == "monolingue":
-        await asyncio.to_thread(ensure_monolingual_model)
         target_model = ANKI_MONOLINGUAL_MODEL_NAME
         sentence_cloze = format_monolingual_sentence_cloze(
             term=row["term"],
@@ -2711,7 +2753,7 @@ def _extract_mature_terms_from_back(back_html: str, description_html: str = "") 
 
     def _add_candidate(raw_text: str) -> None:
         cleaned = " ".join(str(raw_text or "").split()).strip()
-        cleaned = re.sub(r"^[^a-zA-Z'-]+|[^a-zA-Z'-]+$", "", cleaned).strip().lower()
+        cleaned = re.sub(r"^[^\w'-]+|[^\w'-]+$", "", cleaned).strip().lower()
         if not cleaned or not _is_valid_known_word(cleaned):
             return
         # Avoid promoting full long sentences if fallback grabbed a full sentence
@@ -2760,43 +2802,42 @@ def sync_mature_anki_words_sync() -> dict:
     anki_connected = False
 
     try:
-        query = f"note:{ANKI_MODEL_NAME} prop:ivl>=21"
-        card_ids = invoke_ankiconnect("findCards", {"query": query}, timeout=4.0)
+        note_ids = invoke_ankiconnect(
+            "findNotes", {"query": f"{_SM_NOTES_QUERY} prop:ivl>=21"}, timeout=4.0
+        )
         anki_connected = True
 
-        terms_to_promote: set[str] = set()
-        if isinstance(card_ids, list) and card_ids:
+        terms_to_promote: set[tuple[str, str]] = set()
+        if isinstance(note_ids, list) and note_ids:
             batch_size = 500
-            for start in range(0, len(card_ids), batch_size):
-                batch = card_ids[start : start + batch_size]
-                cards_info = invoke_ankiconnect("cardsInfo", {"cards": batch}, timeout=8.0)
-                if isinstance(cards_info, list):
-                    for card in cards_info:
-                        if not isinstance(card, dict):
-                            continue
-                        fields = card.get("fields") or {}
-                        back_val = ""
-                        desc_val = ""
-                        if isinstance(fields, dict):
-                            back_obj = fields.get("Back")
-                            if isinstance(back_obj, dict):
-                                back_val = str(back_obj.get("value") or "")
-                            elif isinstance(back_obj, str):
-                                back_val = back_obj
-                            desc_obj = fields.get("description")
-                            if isinstance(desc_obj, dict):
-                                desc_val = str(desc_obj.get("value") or "")
-                            elif isinstance(desc_obj, str):
-                                desc_val = desc_obj
-                        for term in _extract_mature_terms_from_back(back_val, desc_val):
-                            terms_to_promote.add(term)
+            for start in range(0, len(note_ids), batch_size):
+                batch = note_ids[start : start + batch_size]
+                notes_info = invoke_ankiconnect("notesInfo", {"notes": batch}, timeout=8.0)
+                for note in notes_info if isinstance(notes_info, list) else []:
+                    if not isinstance(note, dict):
+                        continue
+                    fields = note.get("fields") or {}
+                    tags = note.get("tags") or []
+                    lang = normalize_lang_code(
+                        next((t[6:] for t in tags if str(t).startswith("lang::")), "en")
+                    )
+
+                    def _field(name: str) -> str:
+                        return str((fields.get(name) or {}).get("value") or "")
+
+                    # The target language sits in Word (monolingual) or Front (dir::target_to_pt)
+                    target_html = _field("Word") or _field(
+                        "Front" if "dir::target_to_pt" in tags else "Back"
+                    )
+                    for term in _extract_mature_terms_from_back(target_html, _field("description")):
+                        terms_to_promote.add((term, lang))
 
         if terms_to_promote:
             with get_db_connection() as conn:
-                for term in sorted(terms_to_promote):
+                for term, lang in sorted(terms_to_promote):
                     cursor = conn.execute(
-                        "INSERT OR IGNORE INTO known_vocabulary (word, source) VALUES (?, 'anki_mature')",
-                        (term,),
+                        "INSERT OR IGNORE INTO known_vocabulary (word, lang, source) VALUES (?, ?, 'anki_mature')",
+                        (term, lang),
                     )
                     if cursor.rowcount and cursor.rowcount > 0:
                         promoted_count += 1
@@ -3493,11 +3534,20 @@ def get_dictation_queue(
     else:
         clean_filter = "all"
 
+    if clean_filter != "recent":
+        # Sentences missed on the last attempt come back first until typed 100% right
+        order_clause = order_clause.replace(
+            "ORDER BY ", "ORDER BY needs_review DESC, CASE WHEN needs_review THEN error_count END DESC, "
+        )
+
     with get_db_connection() as conn:
         rows = conn.execute(
             f"""
-            SELECT id, term, sentence, translation, voice, speech_rate, card_mode
+            SELECT id, term, sentence, translation, voice, speech_rate, card_mode,
+                   COALESCE(d.error_count, 0) AS error_count,
+                   COALESCE(d.last_score < 100, 0) AS needs_review
             FROM items
+            LEFT JOIN dictation_stats d ON d.item_id = items.id
             WHERE {where_clause}
             {order_clause}
             LIMIT ?
@@ -3524,6 +3574,8 @@ def get_dictation_queue(
                 "card_mode": normalize_card_mode(row["card_mode"]),
                 "audio_url": f"/api/dictation/audio/{item_id}",
                 "cached": cached,
+                "error_count": int(row["error_count"]),
+                "needs_review": bool(row["needs_review"]),
             }
         )
 
@@ -3531,6 +3583,38 @@ def get_dictation_queue(
         "total": len(queue_items),
         "filter": clean_filter,
         "items": queue_items,
+    }
+
+
+@app.post("/api/dictation/attempt")
+def record_dictation_attempt(payload: DictationAttemptRequest):
+    is_error = int(payload.score < 100)
+    missed = [w.strip()[:80] for w in payload.missed_words if w.strip()]
+    with get_db_connection() as conn:
+        if not conn.execute("SELECT 1 FROM items WHERE id = ?", (payload.item_id,)).fetchone():
+            raise HTTPException(status_code=404, detail="Item não encontrado para ditado.")
+        conn.execute(
+            """
+            INSERT INTO dictation_stats (item_id, attempts, error_count, last_score, last_missed_json)
+            VALUES (?, 1, ?, ?, ?)
+            ON CONFLICT(item_id) DO UPDATE SET
+                attempts = attempts + 1,
+                error_count = error_count + excluded.error_count,
+                last_score = excluded.last_score,
+                last_missed_json = excluded.last_missed_json,
+                last_practiced_at = CURRENT_TIMESTAMP
+            """,
+            (payload.item_id, is_error, payload.score, json.dumps(missed, ensure_ascii=False)),
+        )
+        conn.commit()
+        row = conn.execute(
+            "SELECT attempts, error_count FROM dictation_stats WHERE item_id = ?", (payload.item_id,)
+        ).fetchone()
+    return {
+        "ok": True,
+        "attempts": row["attempts"],
+        "error_count": row["error_count"],
+        "needs_review": bool(is_error),
     }
 
 
@@ -4426,13 +4510,6 @@ def _load_exact_known_words_from_db(lang: Optional[str] = None) -> set[str]:
             w = _normalize_exact_known_word(row["word"])
             if w:
                 known.add(w)
-        for row in conn.execute(
-            "SELECT term FROM items WHERE COALESCE(NULLIF(lang, ''), 'en') = ?",
-            (active_lang,),
-        ).fetchall():
-            t = _normalize_exact_known_word(row["term"])
-            if t and " " not in t:
-                _collect_single_word_exact(t, known)
     return known
 
 
@@ -5893,7 +5970,7 @@ async def check_anki_duplicate(
 @app.post("/api/anki/ensure-models", response_model=EnsureModelsResponse)
 async def api_ensure_anki_models():
     try:
-        return await asyncio.to_thread(ensure_monolingual_model)
+        return await asyncio.to_thread(ensure_anki_models)
     except HTTPException as exc:
         if exc.status_code == status.HTTP_502_BAD_GATEWAY:
             return {
@@ -6500,9 +6577,6 @@ def delete_known_word(
             (normalized, active_lang),
         )
         conn.commit()
-
-    if _ANKI_LEXICAL_CACHE.get("lang") == active_lang and isinstance(_ANKI_LEXICAL_CACHE.get("lemmas"), set):
-        _ANKI_LEXICAL_CACHE["lemmas"].discard(normalized)
 
     return {"word": normalized, "lang": active_lang, "status": "removed"}
 

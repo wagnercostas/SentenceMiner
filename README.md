@@ -35,7 +35,7 @@ sentence_miner/
 
 ### Persistência Local (Unificada)
 Todos os dados do usuário ficam armazenados fora do repositório, em `%APPDATA%\SentenceMiner\`:
-- `vocab.db` — Banco SQLite unificado (textos, cards, vocabulário conhecido exato, progresso de leitura, sessões de tradução bilíngue).
+- `vocab.db` — Banco SQLite unificado (textos, cards, vocabulário conhecido exato, progresso de leitura, erros do Modo Ditado, sessões de tradução bilíngue).
 - `audio_cache/` — Cache de áudios neurais MP3 (limpeza automática de arquivos > 7 dias na inicialização).
 - `backups/` — Backups rotativos online do `vocab.db` (até 5 backups mais recentes).
 
@@ -44,14 +44,16 @@ Todos os dados do usuário ficam armazenados fora do repositório, em `%APPDATA%
 ## Principais Funcionalidades
 
 - **Ingestão Multi-Fonte + Analisador de Dificuldade (i+1):** Artigos web (URL), transcrições do YouTube (com player sincronizado oculto), legendas `.srt`/`.vtt` (com mídia local opcional) e livros `.epub`/`.md` com progresso persistente. Prévia de compreensão (`%`), tempo estimado e contagem de frases *i+1* antes de importar.
-- **Leitor Interativo & Leitura Guiada (Karaokê TTS):** Destaque exato de vocabulário conhecido (sem lematização, aceitando palavras de 1 letra como `"a"` e `"I"`), seleção por chips na Bancada de Captura (incluindo *phrasal verbs* adjacentes e separáveis), recorte de contexto e modo *Shadowing* com loop de frase.
+- **Leitor Interativo & Leitura Guiada (Karaokê TTS):** Destaque exato de vocabulário conhecido (sem lematização: conhecer `walk` não marca `walked`; aceitando palavras de 1 letra como `"a"` e `"I"`), seleção por chips na Bancada de Captura (incluindo *phrasal verbs* adjacentes e separáveis), recorte de contexto e modo *Shadowing* com loop de frase.
 - **Enriquecimento Linguístico Leve:** IPA, definição EN (`dictionaryapi.dev`), colocações anti-interferência PT → EN + Datamuse, pesquisa direta e exemplos bilíngues do Reverso Context (fallback Tatoeba) e criação de cards em 1 clique.
 - **Integração Nativa com AnkiConnect (2 Modelos):**
   - **`Shangrila`**: `Front` (PT) → `Back` (frase EN limpa para `{{type:Back}}`), `description` (IPA, definição, colocações, exemplos) e `Audio` (MP3 neural composto).
   - **`Shangrila Monolingue`**: `Sentence` (lacuna `[...]`), `Definition` (definição EN anti-spoiler), `Word` (`{{type:Word}}`), `Extra` e `Audio`.
+  - Os dois modelos são criados automaticamente no primeiro envio, se não existirem.
+  - Palavras mineradas ficam "em estudo" e não contam na `%` de compreensão até serem marcadas como conhecidas ou amadurecerem no Anki.
   - Promoção automática de palavras maduras (`ivl ≥ 21d`) e aba de reforço de *Leeches* (`lapses ≥ 3`).
 - **Prática Ativa:**
-  - **Modo Ditado (Audio Cloze):** Áudio apenas da frase (sem spoiler), velocidade `0.8x` lenta, atalho `Ctrl + Space` e diff palavra por palavra (LCS).
+  - **Modo Ditado (Audio Cloze):** Áudio apenas da frase (sem spoiler), velocidade `0.8x` lenta, atalho `Ctrl + Space` e diff palavra por palavra (LCS). Frases erradas ficam salvas e voltam primeiro na fila até serem acertadas.
   - **Tradução Bilíngue & Retradução Ativa:** 3 etapas lado a lado (`EN → PT`, `PT → EN` com original oculto e diff visual LCS com mineração direta nos erros).
 - **Extensão de Navegador (MV3):** Captura flutuante em qualquer página (`Alt + Shift + M`), chips de palavra-chave, exemplos do Reverso, `Alt + Clique` para marcar conhecida e marcação em lote.
 
