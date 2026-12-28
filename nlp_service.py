@@ -1,6 +1,7 @@
 import asyncio
 import re
 from collections import OrderedDict
+from typing import Optional
 from urllib.parse import quote
 
 import httpx

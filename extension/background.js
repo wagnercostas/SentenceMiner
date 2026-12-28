@@ -24,7 +24,7 @@ function normalizeExactWord(rawWord) {
   return String(rawWord || "")
     .trim()
     .toLowerCase()
-    .replace(/^[^a-zA-Z'-]+|[^a-zA-Z'-]+$/g, "");
+    .replace(/^[^\p{L}'-]+|[^\p{L}'-]+$/gu, "");
 }
 
 function isValidExactSingleWord(word) {
@@ -32,8 +32,8 @@ function isValidExactSingleWord(word) {
     typeof word === "string" &&
     word.length >= 1 &&
     !/\s/.test(word) &&
-    /^[a-zA-Z'-]+$/.test(word) &&
-    /[a-zA-Z]/.test(word)
+    /^[\p{L}'-]+$/u.test(word) &&
+    /\p{L}/u.test(word)
   );
 }
 

@@ -1539,7 +1539,7 @@
             class="sm-known-btn"
             data-sm-known-btn
             style="display: none;"
-            title="Marcar ou desmarcar esta palavra exata como já conhecida"
+            title="Marcar ou desmarcar só esta forma exata como conhecida (walk não marca walked)"
           >
             ✓ Já conheço
           </button>
@@ -1722,7 +1722,7 @@
     knownBtn.textContent = isKnown ? "✕ Desmarcar conhecida" : "✓ Já conheço";
     knownBtn.title = isKnown
       ? `Remover "${normalized}" do vocabulário conhecido`
-      : `Salvar "${normalized}" como palavra conhecida (correspondência exata)`;
+      : `Salvar "${normalized}" como conhecida. Vale só esta forma exata (walk não marca walked)`;
   }
 
   function syncPopoverBulkKnownButton() {

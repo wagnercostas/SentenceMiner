@@ -5979,7 +5979,7 @@
               type="button"
               class="btn-secondary btn-xs iplus1-toggle active"
               aria-pressed="true"
-              title="Destaca palavras já conhecidas em verde (correspondência exata) e marca frases i+1 com exatamente 1 palavra nova"
+              title="Destaca palavras já conhecidas em verde (só a forma exata: conhecer walk não marca walked) e marca frases i+1 com exatamente 1 palavra nova"
             >
               ✨ Modo i+1 / Destacar Vocabulário
             </button>
@@ -6483,7 +6483,7 @@
       <div class="modal-header">
         <div>
           <h2>📚 Vocabulário Conhecido (<span id="vocab-modal-count">0</span>)</h2>
-          <p>Correspondência exata em minúsculas (sem lematização). Palavras aqui ficam destacadas em verde no leitor.</p>
+          <p>Vale só a forma exata: conhecer <em>walk</em> não marca <em>walked</em>. Palavras aqui ficam em verde no leitor. Mineradas só entram quando você marca <em>Já conheço</em> ou quando o card amadurece no Anki.</p>
         </div>
         <button id="close-vocab-modal-btn" type="button" class="btn-secondary btn-xs">✕ Fechar</button>
       </div>
@@ -8717,7 +8717,9 @@ Com o passar das semanas, as expressões ficam familiares e a leitura vira um h�
       });
     }
     let lexicalProfileLoaded = false;
+    const LEMMA_PILL_TITLE = "Forma de dicionário, usada só para buscar a definição. Não altera quais palavras são conhecidas.";
     let knownWordsSet = new Set();
+    let minedWordsSet = new Set();
     let minedSnippetsList = [];
     let commonWordsSet = new Set();
     let ankiLexicalConnected = false;
@@ -8841,8 +8843,12 @@ Com o passar das semanas, as expressões ficam familiares e a leitura vira um h�
       });
     });
 
+    // \b is ASCII-only in JS and cuts accented words ("sorprenderá"); use these with the "u" flag
+    const WORD_START = "(?<![\\p{L}\\p{N}_])";
+    const WORD_END = "(?![\\p{L}\\p{N}_])";
+
     function buildWordInflectionPattern(word) {
-      const clean = String(word || "").replace(/^[^a-zA-Z'-]+|[^a-zA-Z'-]+$/g, "").trim();
+      const clean = String(word || "").replace(/^[^\p{L}'-]+|[^\p{L}'-]+$/gu, "").trim();
       if (!clean) return "";
       const lower = clean.toLowerCase();
       const forms = new Set([lower]);
@@ -8891,7 +8897,7 @@ Com o passar das semanas, as expressões ficam familiares e a leitura vira um h�
       const sorted = Array.from(forms)
         .sort((a, b) => b.length - a.length)
         .map((f) => escapeRegExp(escapeHtml(f)));
-      return `\\b(?:${sorted.join("|")})\\b`;
+      return `${WORD_START}(?:${sorted.join("|")})${WORD_END}`;
     }
 
     function highlightTermInSentence(term, sentence) {
@@ -8900,20 +8906,18 @@ Com o passar das semanas, as expressões ficam familiares e a leitura vira um h�
       const safeTerm = escapeHtml(cleanTerm);
       if (!safeTerm) return safeSentence;
 
-      const prefix = /^[A-Za-z0-9]/.test(cleanTerm) ? "\\b" : "";
-      const suffix = /[A-Za-z0-9]$/.test(cleanTerm) ? "\\b" : "";
-      const directRegex = new RegExp(`${prefix}(${escapeRegExp(safeTerm)})${suffix}`, "gi");
+      const directRegex = new RegExp(`${WORD_START}(${escapeRegExp(safeTerm)})${WORD_END}`, "giu");
       if (directRegex.test(safeSentence)) {
         return safeSentence.replace(directRegex, (match) => `<b>${match}</b>`);
       }
 
-      const termWords = cleanTerm.split(" ").filter((w) => /[a-zA-Z]/.test(w));
+      const termWords = cleanTerm.split(" ").filter((w) => /\p{L}/u.test(w));
       if (termWords.length >= 2) {
         const patterns = termWords.map((w) => buildWordInflectionPattern(w));
         if (patterns.every(Boolean)) {
           const gap = "(\\s+(?:[^\\s<>,;:.!?]+(?:\\s+|$)){0,6})";
           const seqSource = patterns.map((p) => `(${p})`).join(gap);
-          const seqRegex = new RegExp(seqSource, "gi");
+          const seqRegex = new RegExp(seqSource, "giu");
           if (seqRegex.test(safeSentence)) {
             return safeSentence.replace(seqRegex, (...args) => {
               const groups = args.slice(1, args.length - 2);
@@ -8938,9 +8942,7 @@ Com o passar das semanas, as expressões ficam familiares e a leitura vira um h�
       if (!safeSentence) return "";
       if (!safeTerm) return safeSentence;
 
-      const prefix = /^[\p{L}\p{N}]/u.test(cleanTerm) ? "\\b" : "";
-      const suffix = /[\p{L}\p{N}]$/u.test(cleanTerm) ? "\\b" : "";
-      const directRegex = new RegExp(`${prefix}(${escapeRegExp(safeTerm)})${suffix}`, "giu");
+      const directRegex = new RegExp(`${WORD_START}(${escapeRegExp(safeTerm)})${WORD_END}`, "giu");
       if (directRegex.test(safeSentence)) {
         return safeSentence.replace(directRegex, CLOZE_PREVIEW_HTML);
       }
@@ -8970,7 +8972,7 @@ Com o passar das semanas, as expressões ficam familiares e a leitura vira um h�
         let replacedAny = false;
         termWords.forEach((tw) => {
           const escW = escapeRegExp(escapeHtml(tw));
-          const wRe = new RegExp(`\\b(${escW})\\b`, "giu");
+          const wRe = new RegExp(`${WORD_START}(${escW})${WORD_END}`, "giu");
           if (wRe.test(maskedEach)) {
             maskedEach = maskedEach.replace(wRe, CLOZE_PREVIEW_HTML);
             replacedAny = true;
@@ -9004,15 +9006,13 @@ Com o passar das semanas, as expressões ficam familiares e a leitura vira um h�
       candidates.sort((a, b) => b.length - a.length);
 
       for (const cand of candidates) {
-        const prefix = /^[A-Za-z0-9]/.test(cand) ? "\\b" : "";
-        const suffix = /[A-Za-z0-9]$/.test(cand) ? "\\b" : "";
-        masked = masked.replace(new RegExp(`${prefix}${escapeRegExp(cand)}${suffix}`, "gi"), "[...]");
+        masked = masked.replace(new RegExp(`${WORD_START}${escapeRegExp(cand)}${WORD_END}`, "giu"), "[...]");
 
-        const words = cand.split(" ").filter((w) => /[a-zA-Z]/.test(w));
+        const words = cand.split(" ").filter((w) => /\p{L}/u.test(w));
         if (words.length === 1 && words[0].length >= 3) {
           const wp = buildWordInflectionPattern(words[0]);
           if (wp) {
-            masked = masked.replace(new RegExp(wp, "gi"), "[...]");
+            masked = masked.replace(new RegExp(wp, "giu"), "[...]");
           }
         }
       }
@@ -9259,13 +9259,19 @@ Com o passar das semanas, as expressões ficam familiares e a leitura vira um h�
       return commonWordsSet.has(exact);
     }
 
-    function addTermToKnownLexicon(term) {
+    // Mining a word does not make it known: it only counts as "em estudo"
+    function addTermToMinedLexicon(term) {
       const clean = normalizeExactWord(term);
       if (!clean || /\s/.test(clean)) return;
-      const stripped = clean.replace(/^[^a-zA-Z'-]+|[^a-zA-Z'-]+$/g, "");
+      const stripped = clean.replace(/^[^\p{L}'-]+|[^\p{L}'-]+$/gu, "");
       if (isValidKnownWord(stripped)) {
-        knownWordsSet.add(stripped);
+        minedWordsSet.add(stripped);
       }
+    }
+
+    function isWordMined(rawWord) {
+      const exact = normalizeExactWord(rawWord);
+      return minedWordsSet.has(exact) && !knownWordsSet.has(exact);
     }
 
     function addMinedSnippet(snippet) {
@@ -9288,6 +9294,9 @@ Com o passar das semanas, as expressões ficam familiares e a leitura vira um h�
           : data.known_lemmas || [];
         knownWordsSet = new Set(
           wordsList.map((w) => normalizeExactWord(w)).filter(Boolean)
+        );
+        minedWordsSet = new Set(
+          (data.mined_words || []).map((w) => normalizeExactWord(w)).filter(Boolean)
         );
         minedSnippetsList = Array.isArray(data.mined_snippets)
           ? data.mined_snippets
@@ -9331,7 +9340,7 @@ Com o passar das semanas, as expressões ficam familiares e a leitura vira um h�
     }
 
     async function markWordAsKnown(rawWord, clearWorkbenchAfter = false) {
-      const normalized = normalizeExactWord(rawWord).replace(/^[^a-zA-Z'-]+|[^a-zA-Z'-]+$/g, "");
+      const normalized = normalizeExactWord(rawWord).replace(/^[^\p{L}'-]+|[^\p{L}'-]+$/gu, "");
       if (!isValidKnownWord(normalized)) return false;
       try {
         const response = await fetch("/api/known-words", {
@@ -9359,7 +9368,7 @@ Com o passar das semanas, as expressões ficam familiares e a leitura vira um h�
     }
 
     async function unmarkWordAsKnown(rawWord) {
-      const normalized = normalizeExactWord(rawWord).replace(/^[^a-zA-Z'-]+|[^a-zA-Z'-]+$/g, "");
+      const normalized = normalizeExactWord(rawWord).replace(/^[^\p{L}'-]+|[^\p{L}'-]+$/gu, "");
       if (!isValidKnownWord(normalized)) return false;
       try {
         const response = await fetch(`/api/known-words/${encodeURIComponent(normalized)}`, {
@@ -9383,7 +9392,7 @@ Com o passar das semanas, as expressões ficam familiares e a leitura vira um h�
     }
 
     async function toggleKnownWord(rawWord) {
-      const normalized = normalizeExactWord(rawWord).replace(/^[^a-zA-Z'-]+|[^a-zA-Z'-]+$/g, "");
+      const normalized = normalizeExactWord(rawWord).replace(/^[^\p{L}'-]+|[^\p{L}'-]+$/gu, "");
       if (!isValidKnownWord(normalized)) return;
       if (knownWordsSet.has(normalized)) {
         await unmarkWordAsKnown(normalized);
@@ -9422,7 +9431,7 @@ Com o passar das semanas, as expressões ficam familiares e a leitura vira um h�
       const str = textNode.textContent || "";
       if (!str) return "";
 
-      const isWordChar = (ch) => /[A-Za-z'-]/.test(ch);
+      const isWordChar = (ch) => /[\p{L}'-]/u.test(ch);
       let idx = Math.min(offset, str.length - 1);
       if (idx < 0) return "";
       if (!isWordChar(str[idx]) && idx > 0 && isWordChar(str[idx - 1])) {
@@ -9555,10 +9564,13 @@ Com o passar das semanas, as expressões ficam familiares e a leitura vira um h�
                 wordSpan.title = `⚠️ Falso cognato: '${part}' significa ${ffExplanation}`;
               } else if (iPlus1Mode && known) {
                 wordSpan.classList.add("word-known");
-                wordSpan.title = "Já conhecida (botão direito ou Alt+Clique para desmarcar)";
+                wordSpan.title = "Já conhecida: esta forma exata (botão direito ou Alt+Clique para desmarcar)";
               } else if (!known && !common) {
                 unknownForIPlus1.add(part.toLowerCase());
                 lastUnknownDisplay = part;
+              }
+              if (!wordSpan.title && isWordMined(part)) {
+                wordSpan.title = "Minerada, em estudo: ainda não conta como conhecida";
               }
 
               container.appendChild(wordSpan);
@@ -9606,6 +9618,7 @@ Com o passar das semanas, as expressões ficam familiares e a leitura vira um h�
     function computeReaderLexicalStats(sentenceSpans) {
       const uniqueNewSet = new Set();
       const uniqueKnownSet = new Set();
+      const uniqueMinedSet = new Set();
       let totalOccurrences = 0;
       let knownOccurrences = 0;
 
@@ -9618,6 +9631,8 @@ Com o passar das semanas, as expressões ficam familiares e a leitura vira um h�
           if (isWordKnown(norm)) {
             knownOccurrences += 1;
             uniqueKnownSet.add(norm);
+          } else if (isWordMined(norm)) {
+            uniqueMinedSet.add(norm);
           } else {
             uniqueNewSet.add(norm);
           }
@@ -9630,6 +9645,7 @@ Com o passar das semanas, as expressões ficam familiares e a leitura vira um h�
       return {
         uniqueNewWords: uniqueNewSet.size,
         uniqueKnownInText: uniqueKnownSet.size,
+        uniqueMinedInText: uniqueMinedSet.size,
         totalOccurrences,
         knownOccurrences,
         coveragePercent,
@@ -9646,11 +9662,11 @@ Com o passar das semanas, as expressões ficam familiares e a leitura vira um h�
       const stats = computeReaderLexicalStats(sentenceSpans);
       iplus1SummaryPillEl.style.display = "inline-flex";
       iplus1SummaryPillEl.textContent =
-        `${stats.uniqueNewWords} novas · ${stats.uniqueKnownInText} conhecidas ` +
+        `${stats.uniqueNewWords} novas · ${stats.uniqueMinedInText} mineradas · ${stats.uniqueKnownInText} conhecidas ` +
         `(${stats.coveragePercent}% compreendido) · ${iPlusOneCount} frases i+1`;
       iplus1SummaryPillEl.title =
         `Ocorrências no texto: ${stats.knownOccurrences}/${stats.totalOccurrences} palavras conhecidas ` +
-        `(${knownWordsSet.size} no vocabulário total)`;
+        `(${knownWordsSet.size} no vocabulário total). Mineradas estão em estudo e não entram na compreensão.`;
     }
 
     function refreshReaderLexicalHighlighting() {
@@ -9686,10 +9702,10 @@ Com o passar das semanas, as expressões ficam familiares e a leitura vira um h�
 
       if (iPlus1Mode) {
         const ankiNote = ankiLexicalConnected
-          ? "SQLite + Anki (Shangrila)"
-          : "SQLite local (Anki offline)";
+          ? "Anki conectado"
+          : "Anki offline";
         showToast(
-          `Destaque de vocabulário ativado (${knownWordsSet.size} palavras conhecidas via ${ankiNote}).`,
+          `Destaque de vocabulário ativado (${knownWordsSet.size} conhecidas · ${minedWordsSet.size} mineradas em estudo · ${ankiNote}).`,
           "info"
         );
       }
@@ -11601,7 +11617,7 @@ Com o passar das semanas, as expressões ficam familiares e a leitura vira um h�
           currentMinedSentences.add(normalizeSentenceKey(cleanSentence));
         }
 
-        addTermToKnownLexicon(created.term);
+        addTermToMinedLexicon(created.term);
         addMinedSnippet(created.sentence);
         refreshReaderLexicalHighlighting();
 
@@ -11848,10 +11864,11 @@ Com o passar das semanas, as expressões ficam familiares e a leitura vira um h�
 
       if (!stagingDraft) {
         if (stageDiscardBtn) stageDiscardBtn.style.display = "none";
+        const hintLang = getLangMeta(activeTargetLang).name;
         const modeHint =
           selectedCardMode === "monolingue"
-            ? "Modo ativo: <strong>🇺🇸 Monolíngue i+1 (Palavra)</strong> — frase com lacuna <code>[...]</code> + definição em inglês → digitar apenas a palavra."
-            : "Modo ativo: <strong>🇧🇷→🇺🇸 Shangrila (Frase)</strong> — frente em português → digitar a frase completa em inglês.";
+            ? `Modo ativo: <strong>🌐 Monolíngue i+1 (Palavra)</strong> — frase com lacuna <code>[...]</code> + definição em ${escapeHtml(hintLang)} → digitar apenas a palavra.`
+            : `Modo ativo: <strong>🇧🇷→🌐 Shangrila (Frase)</strong> — frente em português → digitar a frase completa em ${escapeHtml(hintLang)}.`;
         stagingBodyEl.innerHTML = `
           <div class="staging-empty">
             <strong>Selecione no leitor à esquerda</strong> (clique na frase, duplo clique em uma palavra ou arraste uma expressão) para preparar e revisar o card antes de adicionar à fila.<br />
@@ -12257,7 +12274,7 @@ Com o passar das semanas, as expressões ficam familiares e a leitura vira um h�
                   id="stage-known-btn"
                   type="button"
                   class="btn-known-toggle ${termAlreadyKnown ? "is-known" : ""}"
-                  title="${termAlreadyKnown ? "Remover esta palavra exata do vocabulário conhecido" : "Marcar esta palavra exata como já conhecida (sem lematização)"}"
+                  title="${termAlreadyKnown ? "Remover esta palavra exata do vocabulário conhecido" : "Marcar só esta forma exata como conhecida (walk não marca walked)"}"
                 >
                   ${termAlreadyKnown ? "✕ Desmarcar conhecida" : "✓ Já conheço"}
                 </button>
@@ -12278,7 +12295,7 @@ Com o passar das semanas, as expressões ficam familiares e a leitura vira um h�
               `
               : ""
           }
-          ${showLemma ? `<span class="lemma-pill">lema: ${escapeHtml(d.lemma)}</span>` : ""}
+          ${showLemma ? `<span class="lemma-pill" title="${LEMMA_PILL_TITLE}">lema: ${escapeHtml(d.lemma)}</span>` : ""}
           ${
             d.duplicateInfo?.exists
               ? `<span class="dup-alert">⚠️ Já no Anki${d.duplicateInfo.count > 1 ? ` (${d.duplicateInfo.count})` : ""}</span>`
@@ -13355,7 +13372,7 @@ Com o passar das semanas, as expressões ficam familiares e a leitura vira um h�
           duplicateMap.set(created.id, { exists: false, count: 0 });
         }
 
-        addTermToKnownLexicon(created.term);
+        addTermToMinedLexicon(created.term);
         addMinedSnippet(created.sentence);
         refreshReaderLexicalHighlighting();
 
@@ -13467,7 +13484,7 @@ Com o passar das semanas, as expressões ficam familiares e a leitura vira um h�
           currentMinedSentences.add(normalizeSentenceKey(cleanSentence));
         }
 
-        addTermToKnownLexicon(created.term);
+        addTermToMinedLexicon(created.term);
         addMinedSnippet(created.sentence);
         refreshReaderLexicalHighlighting();
 
@@ -15228,7 +15245,7 @@ Com o passar das semanas, as expressões ficam familiares e a leitura vira um h�
         <div class="compact-card-header">
           <div class="compact-term-wrap">
             <span class="compact-term-label">${escapeHtml(item.term)}</span>
-            ${showLemma ? `<span class="lemma-pill">${escapeHtml(item.lemma)}</span>` : ""}
+            ${showLemma ? `<span class="lemma-pill" title="${LEMMA_PILL_TITLE}">${escapeHtml(item.lemma)}</span>` : ""}
             ${
               dupInfo?.exists
                 ? `<span class="dup-alert">⚠️ Anki${dupInfo.count > 1 ? ` (${dupInfo.count})` : ""}</span>`
@@ -15624,7 +15641,7 @@ Com o passar das semanas, as expressões ficam familiares e a leitura vira um h�
             <div class="item-term">${escapeHtml(item.term)}</div>
             ${
               showLemma
-                ? `<span class="lemma-pill">lema: ${escapeHtml(item.lemma)}</span>`
+                ? `<span class="lemma-pill" title="${LEMMA_PILL_TITLE}">lema: ${escapeHtml(item.lemma)}</span>`
                 : ""
             }
           </div>
@@ -16467,7 +16484,7 @@ Com o passar das semanas, as expressões ficam familiares e a leitura vira um h�
           count: created.duplicate_count || 0,
         });
 
-        addTermToKnownLexicon(created.term);
+        addTermToMinedLexicon(created.term);
         addMinedSnippet(created.sentence);
         refreshReaderLexicalHighlighting();
         renderItems();
@@ -16510,7 +16527,7 @@ Com o passar das semanas, as expressões ficam familiares e a leitura vira um h�
             <div class="reverso-meta-card">
               <div class="reverso-meta-top">
                 <span class="reverso-meta-term">${escapeHtml(term)}</span>
-                ${showLemma ? `<span class="lemma-pill">lema: ${escapeHtml(lemma)}</span>` : ""}
+                ${showLemma ? `<span class="lemma-pill" title="${LEMMA_PILL_TITLE}">lema: ${escapeHtml(lemma)}</span>` : ""}
                 ${ipa ? `<span class="ipa-tag">${escapeHtml(ipa)}</span>` : ""}
                 ${termPt ? `<span class="reverso-meta-pt">→ ${escapeHtml(termPt)}</span>` : ""}
                 <span class="source-badge ${data?.source === "tatoeba" ? "tatoeba" : ""}" style="margin-left:auto;">${sourceLabel}</span>
@@ -17436,7 +17453,10 @@ Com o passar das semanas, as expressões ficam familiares e a leitura vira um h�
       if (dictEmptyStateEl) dictEmptyStateEl.style.display = "none";
       if (dictPracticeAreaEl) dictPracticeAreaEl.style.display = "flex";
       if (dictProgressBadge) {
-        dictProgressBadge.textContent = `Card ${dictIdx + 1} de ${dictQueue.length}`;
+        const cur = dictQueue[dictIdx];
+        dictProgressBadge.textContent =
+          `Card ${dictIdx + 1} de ${dictQueue.length}` +
+          (cur.needs_review ? ` · ❌ errada ${cur.error_count}x, revisar` : "");
       }
       const isQuickReviewActive = Boolean(quickReviewModeEnabled) && dictFilter !== "leeches";
       const inputGroupEl = dictationInputEl ? dictationInputEl.closest(".stage-field-group") : null;
@@ -17560,6 +17580,7 @@ Com o passar das semanas, as expressões ficam familiares e a leitura vira um h�
       const diff = computeWordDiffLCS(cleanDictTarget, cleanDictTyped);
       dictChecked = true;
       dictScores.push(diff.similarityScore);
+      saveDictationAttempt(item, diff);
       updateDictationSessionAvg();
 
       if (dictStatusHintEl) {
@@ -17620,15 +17641,36 @@ Com o passar das semanas, as expressões ficam familiares e a leitura vira um h�
       if (dictNextBtn) dictNextBtn.style.display = "inline-flex";
     }
 
-    function advanceDictationCard() {
+    async function saveDictationAttempt(item, diff) {
+      const missed = diff.origAnnotated.filter((t) => t.isWord && t.status !== "equal").map((t) => t.raw);
+      const extra = diff.backAnnotated.some((t) => t.isWord && t.status !== "equal");
+      const isPerfect = !missed.length && !extra;
+      try {
+        const resp = await fetch("/api/dictation/attempt", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            item_id: item.id,
+            // Rounding can turn one slip in a long sentence into 100
+            score: isPerfect ? 100 : Math.min(99, diff.similarityScore),
+            missed_words: missed.slice(0, 200),
+          }),
+        });
+        if (!resp.ok) throw new Error();
+      } catch (_err) {
+        showToast("Não foi possível salvar o resultado deste ditado.", "warning");
+      }
+    }
+
+    async function advanceDictationCard() {
       if (!dictQueue.length) return;
       if (dictIdx < dictQueue.length - 1) {
         dictIdx += 1;
+        renderDictationCard();
       } else {
-        dictIdx = 0;
-        dictScores = [];
+        // Reload so the sentences missed in this round come first
+        await loadDictationQueue(dictFilter);
       }
-      renderDictationCard();
       playDictationSentence();
     }
 
@@ -21023,7 +21065,7 @@ Com o passar das semanas, as expressões ficam familiares e a leitura vira um h�
             <div class="wizard-step-card">
               <ul style="margin:0 0 0 18px;padding:0;">
                 <li><strong>Destaques Visuais:</strong> Palavras conhecidas em <span style="color:#10b981;font-weight:700;">verde</span>; desconhecidas sublinhadas em <span style="color:#DF7337;font-weight:700;">laranja (#DF7337)</span>; falsos cognatos sinalizados automaticamente.</li>
-                <li><strong>Captura Rápida:</strong> Clique numa frase ou dê duplo clique numa palavra para abrir a <strong>Bancada de Captura</strong>. Use <code>Alt + Clique</code> (ou botão direito) para marcar/desmarcar <em>Já conheço</em>.</li>
+                <li><strong>Captura Rápida:</strong> Clique numa frase ou dê duplo clique numa palavra para abrir a <strong>Bancada de Captura</strong>. Use <code>Alt + Clique</code> (ou botão direito) para marcar/desmarcar <em>Já conheço</em> (vale só a forma exata: <em>walk</em> não marca <em>walked</em>).</li>
                 <li><strong>Voz & Modelos:</strong> Use <code>🎤</code> para validar sua pronúncia e alterne entre <strong>Shangrila</strong> (PT → Frase) e <strong>Shangrila Monolíngue</strong> (Lacuna + Definição → Palavra).</li>
               </ul>
             </div>
